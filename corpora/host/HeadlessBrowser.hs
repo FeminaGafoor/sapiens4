@@ -1,6 +1,6 @@
 module HeadlessBrowser (startHeadlessBrowser) where
 
-import BrowserCrypto (BrowserCrypto, awaitBrowser)
+import BrowserCrypto (BrowserCrypto, awaitBrowser, awaitNoBrowser)
 import Onboarding (withOwnedProcess)
 import Control.Concurrent.Async (asyncWithUnmask, cancel, race)
 import Control.Exception
@@ -18,11 +18,12 @@ data BrowserSetting = Disabled | Configured FilePath | Discover
 data BrowserRun = Connected | NeverConnected
 
 browserSetting :: Maybe String -> BrowserSetting
-browserSetting setting = case setting of
- Just "off" -> Disabled
- Just "" -> Discover
- Just path -> Configured path
- Nothing -> Discover
+browserSetting = maybe Discover fromValue
+ where
+  fromValue value
+   | null value = Discover
+   | otherwise = fromMaybe (Configured value) (lookup value keywords)
+  keywords = [("off", Disabled)]
 
 startHeadlessBrowser :: BrowserCrypto -> Int -> IO (IO ())
 startHeadlessBrowser crypto port = do
@@ -89,7 +90,7 @@ runBrowser crypto browser profile port = do
   first <- race (waitForProcess process) (awaitBrowser crypto)
   case first of
    Left _ -> pure NeverConnected
-   Right () -> waitForProcess process >> pure Connected
+   Right () -> race (waitForProcess process) (awaitNoBrowser crypto) >> pure Connected
  case outcome of
   Left (failure :: IOException) -> do
    hPutStrLn stderr ("The headless browser for remote control did not start: " <> show failure)

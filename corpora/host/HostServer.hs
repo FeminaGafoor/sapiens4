@@ -103,7 +103,8 @@ startHost consent root port preparing = mask $ \restore -> do
 holdOpen :: WS.ServerApp
 holdOpen pending = do
  conn <- WS.acceptRequest pending
- forever (void (WS.receiveDataMessage conn)) `catch` \(_::WS.ConnectionException) -> pure ()
+ WS.withPingThread conn 25 (pure ()) (forever (void (WS.receiveDataMessage conn)))
+  `catch` \(_::WS.ConnectionException) -> pure ()
 
 openLocal :: Clock.Clock -> Admission -> IORef (Maybe Telemetry.Telemetry) -> BrowserCrypto -> Bool -> StorageChoice -> FilePath -> Int -> Bool -> IO (Int,LocalHost)
 openLocal clock gate reporterRef browser startWorkers choice root requested managed = do
