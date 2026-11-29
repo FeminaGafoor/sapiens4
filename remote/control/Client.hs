@@ -47,14 +47,15 @@ exchange c payload duration = withMVar (clientGuard c) $ \_ -> do
  ident <- newId
  time <- seconds
  hostname <- maybe "" T.pack <$> lookupEnv "HOSTNAME"
+ let pairing = payloadKind payload==PairKind
  outgoing <- case (at payload "method",T.splitOn "/" (T.takeWhile (/='?') (at payload "path"))) of
   ("POST",["","api","agents",_,"messages"]) -> do
    source <- maybe (pure Nothing) (\reporter -> Telemetry.localClientContext reporter (TelemetryWire.parseClientContext (get (get payload "data") "client_context"))) (clientTelemetry c)
    pure (put "data" (put "client_context" (TelemetryWire.clientContextValue source) (get payload "data")) payload)
   _ -> pure payload
- context <- if at payload "kind"=="pair" then maybe (pure Nothing) Telemetry.nativeClientContext (clientTelemetry c) else pure Nothing
+ context <- if pairing then maybe (pure Nothing) Telemetry.nativeClientContext (clientTelemetry c) else pure Nothing
  let body = merge (obj ([("id",str ident),("expires",toJSON (time+duration)),("corpora_id",get (get config "corpora") "id"),("connection_id",str connection),
-             ("device_info",obj [("name",str hostname),("platform",str (T.pack os)),("client",str "Sapiens4 desktop")])] ++ [("telemetry_context",TelemetryWire.clientContextValue context) | at payload "kind"=="pair"])) outgoing
+             ("device_info",obj [("name",str hostname),("platform",str (T.pack os)),("client",str "Sapiens4 desktop")])] ++ [("telemetry_context",TelemetryWire.clientContextValue context) | pairing])) outgoing
  frame <- pack (get config "private") (get config "desktop") (at config "room") PhoneToDesktop body
  let transport action = action `catch` \(APIError _ message) -> ioError (userError $ T.unpack message)
      unreachable again (errorValue::SomeException) = case fromException errorValue :: Maybe SomeAsyncException of
@@ -92,7 +93,8 @@ exchange c payload duration = withMVar (clientGuard c) $ \_ -> do
               RejectResponse reason -> failure 409 reason
       wait) `catches` [Handler (\(e::APIError) -> throwIO e),Handler (unreachable again)]
  nowTime <- seconds
- result <- timeout (max 0 (ceiling ((time+duration-nowTime)*1000000))) (attempt True) `onException` closeClient c
+ let remaining = max 0 (ceiling ((time+duration-nowTime)*1000000))
+ result <- timeout remaining (attempt True) `onException` closeClient c
  maybe (closeClient c >> failure 503 "This device is unreachable. Try again later.") pure result
 
 data ResponseDecision = IgnoreResponse | AcceptResponse Value | RejectResponse Text
@@ -108,6 +110,13 @@ clientRequest c method path body = do
  result <- exchange c (obj [("kind",str "request"),("op",str "api"),("method",str method),("path",str path),("data",maybe Null id body)]) 12
  raw <- if boolean (get result "binary") then BL.fromStrict <$> unb64 (get result "body") Nothing else pure (encode (get result "body"))
  pure (int (get result "status"),raw,at result "mime")
+data PayloadKind = PairKind | OtherKind deriving Eq
+
+payloadKind :: Value -> PayloadKind
+payloadKind payload = case at payload "kind" of
+ "pair" -> PairKind
+ _ -> OtherKind
+
 validateInvitation :: Double -> Value -> Validation Text
 validateInvitation time value = do
  check (at value "v"==protocol) 400 "Invalid pairing invitation"

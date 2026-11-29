@@ -41,9 +41,10 @@ import TelemetryProtocol
 import TelemetryWire
 import Environment
 
-queueLimit, requestTimeoutMicros :: Int
+queueLimit, requestTimeoutMicros, consentNoticeMicros :: Int
 queueLimit = 100
 requestTimeoutMicros = 10 * 1000000
+consentNoticeMicros = 1000000
 startupConsentOption :: String
 startupConsentOption = "--telemetry-consent"
 
@@ -76,7 +77,7 @@ openTelemetry runtime choice = do
      Saved on _ = initial
  parsed <- try $ forM endpoint $ \url -> do
   request <- parseRequest url `catch` \(e::HttpException) -> ioError (userError (displayException e))
-  unless (secure request && B.null (queryString request) && HTTP.path request=="/") (fail "Telemetry requires an HTTPS origin")
+  unless (secure request && B.null (queryString request) && HTTP.path request==originPath) (fail "Telemetry requires an HTTPS origin")
   pure request
  let (request,status) = case parsed of
       Left (e::IOException) -> (Nothing,Disabled (T.pack (displayException e)))
@@ -166,8 +167,11 @@ setConsent telemetry False = mask $ \restore -> do
   Left (errorValue::SomeException) -> throwIO errorValue
   Right () -> pure (() <$ saved)
 
+originPath :: B.ByteString
+originPath = BC.pack "/"
+
 notifyConsentOff :: Telemetry -> IO ()
-notifyConsentOff telemetry = void $ timeout 1000000 $ do
+notifyConsentOff telemetry = void $ timeout consentNoticeMicros $ do
  (active,epoch) <- atomically $ (,) <$> reporting telemetry <*> readTVar (consentEpoch telemetry)
  when active $ do
   installation <- installationFor telemetry epoch
@@ -258,7 +262,11 @@ post :: Telemetry -> Integer -> BL.ByteString -> IO Delivery
 post telemetry epoch body = case origin telemetry of
  Nothing -> pure Unavailable
  Just request -> do
-  let outgoing = request {HTTP.path=BC.pack eventsPath,method="POST",requestBody=RequestBodyLBS body,requestHeaders=[("Content-Type","application/json")],responseTimeout=responseTimeoutMicro requestTimeoutMicros,redirectCount=0,checkResponse = \_ _ -> pure ()}
+  let outgoing = request
+       { HTTP.path=BC.pack eventsPath, method="POST", requestBody=RequestBodyLBS body
+       , requestHeaders=[("Content-Type","application/json")]
+       , responseTimeout=responseTimeoutMicro requestTimeoutMicros, redirectCount=0
+       , checkResponse = \_ _ -> pure () }
   let send = timeout requestTimeoutMicros $ (do
        active <- atomically $ permitted telemetry epoch
        if not active then pure Unavailable else withResponse outgoing (manager telemetry) $ \response -> do

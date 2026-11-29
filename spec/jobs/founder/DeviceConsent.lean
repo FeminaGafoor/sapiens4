@@ -84,9 +84,9 @@ def approveOneDeviceThenRevokeItsMailbox : IO Unit := withRelay fun relay admin 
           tool 1 "send" (json% {corpora: $(identity), sapi: $(owner), text: $(message)}),
           tool 2 "chat" (json% {corpora: $(identity), sapi: $(owner), limit: 1, wait: 30})]
         let turnId ← IO.ofExcept do
-          let submitted ← toolBody replies[0]!
+          let submitted ← toolBody (← replyAt replies 0)
           let turnId ← submitted.getObjVal? "id"
-          let turn ← uniqueRecord (← toolBody replies[1]!) "id" turnId
+          let turn ← uniqueRecord (← toolBody (← replyAt replies 1)) "id" turnId
           fieldsMatch turn (json% {input: $(message), output: "The review is ready.", status: "done"})
           return turnId
         IO.ofExcept <| fieldsMatch (← authority.awaitTurn turnId "done")
@@ -98,7 +98,7 @@ def approveOneDeviceThenRevokeItsMailbox : IO Unit := withRelay fun relay admin 
           tool 1 "send" (json% {corpora: $(identity), sapi: $(owner), text: "Do not execute after revocation"})]
         let afterTurns ← IO.ofExcept <| (← authority.state).getObjVal? "turns"
         IO.ofExcept do
-          fieldsMatch (refused[0]!.getObjValD "result") (json% {isError: true})
+          fieldsMatch ((← replyAt refused 0).getObjValD "result") (json% {isError: true})
           requireThat "revoked MCP command created work" (afterTurns == beforeTurns)
         let before ← authority.api "GET" "/api/corpora"
         let denied ← request relay "GET" ("/api/rooms/" ++ mailbox ++ "/messages") none #[s!"Authorization: Bearer {token}"]

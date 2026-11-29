@@ -151,7 +151,9 @@ pairingProof time proof config peer message = do
  check (at message "kind"=="pair" && expiry (get config "expires")>time && has message "secret" && proof) 400 "Invalid pairing proof"
  let pending = get config "pending"
  check (pending==Null || get pending "peer"==peer) 400 "Another phone is awaiting approval"
- pure (put "pending" (obj [("peer",peer),("id",get message "id"),("device_info",cleanDeviceInfo (get message "device_info")),("telemetry_context",TelemetryWire.clientContextValue (TelemetryWire.parseClientContext (get message "telemetry_context")))]) config)
+ let context = TelemetryWire.clientContextValue (TelemetryWire.parseClientContext (get message "telemetry_context"))
+ pure (put "pending" (obj [("peer",peer),("id",get message "id")
+  ,("device_info",cleanDeviceInfo (get message "device_info")),("telemetry_context",context)]) config)
 
 approvePairing :: Bridge -> Value -> IO Value
 approvePairing b input = modifyMVar (bridgeConfig b) $ \config -> do
@@ -218,6 +220,13 @@ executeReply :: Bridge -> Value -> Value -> IO Value
 executeReply b config message = do
  value <- executeRemote b message `catches` [Handler (\(APIError _ err) -> pure (obj [("error",str err)])), Handler (\(errorValue::SomeException) -> rethrowAsync errorValue >> pure (obj [("error",str "Local operation failed; check desktop before sending again")]))]
  replyFrame config (at message "id") value `catch` \(_::APIError) -> replyFrame config (at message "id") (obj [("error",str "Response too large; inspect on desktop")])
+data FrameOp = ResumeOp | OtherOp deriving Eq
+
+frameOp :: Value -> FrameOp
+frameOp message = case at message "op" of
+ "resume" -> ResumeOp
+ _ -> OtherOp
+
 processFrame :: Bridge -> Value -> Value -> IO (Value,Maybe Value)
 processFrame b config frame = admitted (bridgeService b) True $ do
  let peer = fallback (get config "peer") (get frame "sender")
@@ -233,7 +242,7 @@ processFrame b config frame = admitted (bridgeService b) True $ do
   identity <- Service.corporaIdentity (bridgeService b)
   if fallback (get message "corpora_id") (get identity "id") /= get identity "id" then (config,) . Just <$> replyFrame config (at message "id") (obj [("error",str "This device is connected to a different CORPORA. Pair again.")]) else do
    current <- recordConnection b config message
-   reply <- if at message "op"=="resume" then replyFrame current (at message "id") (obj [("paired",Bool True),("corpora",identity)])
+   reply <- if frameOp message==ResumeOp then replyFrame current (at message "id") (obj [("paired",Bool True),("corpora",identity)])
     else if at message "op"=="api" && at message "method"=="GET" then executeReply b current message
     else do
      let service=bridgeService b

@@ -112,6 +112,11 @@ def Host.awaitTurn (host : Host) (turnId : Json) (expected : String) : IO Json :
 def Host.completedMessage (host : Host) (owner message : String) : IO Json := do
   host.awaitTurn (← host.submit owner message) "done"
 
+def replyAt (replies : Array Json) (index : Nat) : Except String Json :=
+  match replies[index]? with
+  | some reply => .ok reply
+  | none => .error s!"missing reply {index}"
+
 def mcpSession (url : String) (requests : Array Json) : IO (Array Json) := do
   let root ← repoRoot
   let handshake := json% {jsonrpc: "2.0", id: 0, method: "initialize", params: {
@@ -122,9 +127,9 @@ def mcpSession (url : String) (requests : Array Json) : IO (Array Json) := do
   let replies ← IO.ofExcept <| (output.stdout.trimAscii.toString.splitOn "\n").toArray.mapM Json.parse
   IO.ofExcept do
     requireThat "missing MCP replies" (replies.size == requests.size + 1)
-    fieldsMatch (replies[0]!.getObjValD "result") (json% {protocolVersion: "2025-11-25"})
+    fieldsMatch ((← replyAt replies 0).getObjValD "result") (json% {protocolVersion: "2025-11-25"})
     for index in [:replies.size] do
-      fieldsMatch replies[index]! (json% {id: $(index)})
+      fieldsMatch (← replyAt replies index) (json% {id: $(index)})
   return replies.extract 1 replies.size
 
 def tool (id : Nat) (name : String) (arguments : Json := json% {}) : Json :=
@@ -134,6 +139,6 @@ def toolBody (reply : Json) : Except String Json := do
   let result ← reply.getObjVal? "result"
   fieldsMatch result (json% {isError: false})
   let content ← result.getObjValAs? (Array Json) "content"
-  Json.parse (← stringField content[0]! "text")
+  Json.parse (← stringField (← replyAt content 0) "text")
 
 end Spec
