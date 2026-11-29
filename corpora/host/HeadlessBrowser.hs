@@ -10,7 +10,7 @@ import System.Directory
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
 import System.Info (os)
-import System.IO (hPutStrLn, stderr)
+import System.IO (IOMode(WriteMode), hPutStrLn, stderr, withFile)
 import System.Process
 
 data BrowserSetting = Disabled | Configured FilePath | Discover
@@ -75,7 +75,9 @@ restartLimit = 3
 
 supervise :: BrowserCrypto -> FilePath -> FilePath -> Int -> Int -> IO ()
 supervise crypto browser profile port remaining
- | remaining <= 0 = hPutStrLn stderr "The headless browser for remote control keeps stopping; remote control is unavailable."
+ | remaining <= 0 = do
+    output <- browserOutput profile
+    hPutStrLn stderr ("The headless browser for remote control keeps stopping; remote control is unavailable." <> output)
  | otherwise = do
     run <- runBrowser crypto browser profile port
     supervise crypto browser profile port $ case run of
@@ -85,17 +87,38 @@ supervise crypto browser profile port remaining
 runBrowser :: BrowserCrypto -> FilePath -> FilePath -> Int -> IO BrowserRun
 runBrowser crypto browser profile port = do
  createDirectoryIfMissing True profile
- let command = (proc browser (browserArgs profile port)) {std_in=NoStream,std_out=NoStream,std_err=NoStream}
- outcome <- try $ withOwnedProcess command $ \(_,_,_,process) -> do
-  first <- race (waitForProcess process) (awaitBrowser crypto)
-  case first of
-   Left _ -> pure NeverConnected
-   Right () -> race (waitForProcess process) (awaitNoBrowser crypto) >> pure Connected
+ outcome <- try $ withFile (browserLog profile) WriteMode $ \output -> do
+  let command = (browserCommand browser (browserArgs profile port)) {std_in=NoStream,std_out=UseHandle output,std_err=UseHandle output}
+  withOwnedProcess command $ \(_,_,_,process) -> do
+   first <- race (waitForProcess process) (awaitBrowser crypto)
+   case first of
+    Left _ -> pure NeverConnected
+    Right () -> race (waitForProcess process) (awaitNoBrowser crypto) >> pure Connected
  case outcome of
   Left (failure :: IOException) -> do
    hPutStrLn stderr ("The headless browser for remote control did not start: " <> show failure)
    pure NeverConnected
   Right run -> pure run
+
+browserCommand :: FilePath -> [String] -> CreateProcess
+browserCommand browser args
+ | os == "mingw32" = proc browser args
+ | otherwise = proc "/bin/sh" (["-c", stopWithHost, browser] <> args)
+
+stopWithHost :: String
+stopWithHost = unwords
+ [ "host=$PPID; \"$0\" \"$@\" & browser=$!;"
+ , "(while kill -0 \"$host\" 2>/dev/null; do sleep 1; done; kill \"$browser\" 2>/dev/null) & watcher=$!;"
+ , "wait \"$browser\"; status=$?; kill \"$watcher\" 2>/dev/null; exit \"$status\"" ]
+
+browserLog :: FilePath -> FilePath
+browserLog profile = profile </> "sapiens4-browser.log"
+
+browserOutput :: FilePath -> IO String
+browserOutput profile = (do
+ contents <- readFile (browserLog profile)
+ let recent = drop (length (lines contents) - 5) (lines contents)
+ pure (if null recent then "" else '\n' : unlines recent)) `catch` \(_ :: IOException) -> pure ""
 
 removeProfile :: FilePath -> IO ()
 removeProfile profile = removePathForcibly profile `catch` \(_ :: IOException) -> pure ()
