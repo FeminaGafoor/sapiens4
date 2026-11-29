@@ -10,8 +10,13 @@ import Bridge
 import Client
 import Crypto (confirmationCode)
 import Setup
+import qualified Clock
+import Config (yokeReplicaFolder, yokeReplicaTicks)
+import YokeReplay (Route(..), pullReplica)
+import YokeWire (CatchUp)
 import Control.Concurrent
 import Control.Concurrent.Async (Async, async, cancel, poll)
+import qualified Network.HTTP.Types as H
 import Control.Exception
 import Control.Monad
 import Data.Aeson hiding (pairs)
@@ -46,6 +51,8 @@ data Registry = Registry
  , registryPairClients :: IORef (M.Map Text Client)
  , registryClosed :: IORef Bool
  , registryCleanup :: MVar (Maybe (Async ()))
+ , registryReplicas :: MVar (Maybe (Async ()))
+ , registryYoke :: MVar (M.Map Text Value)
  }
 
 localAvailable :: Bool
@@ -62,6 +69,7 @@ newRegistry service bridge openChild = do
  registry <- Registry service bridge openChild <$> newMVar () <*> newIORef saved
    <*> newIORef M.empty <*> newIORef M.empty
    <*> newIORef M.empty <*> newIORef M.empty <*> newIORef False <*> newMVar Nothing
+   <*> newMVar Nothing <*> newMVar M.empty
  recoverRelays registry
  pure registry
 
@@ -107,15 +115,7 @@ registryRoute registry identity method path input = do
   if has (get saved "remotes") identity then do
    admissionOpen (serviceAdmission (registryService registry)) >>= \open ->
     require open 503 "Remote Corpora are unavailable until startup completes"
-   cache <- readIORef (registryClients registry)
-   client <- case M.lookup identity cache of
-    Just value -> pure value
-    Nothing -> do
-     reporter <- readIORef (serviceTelemetry (registryService registry))
-     value <- newClient (bridgeCrypto (registryBridge registry)) (get (get saved "remotes") identity) >>= \client -> pure client {clientTelemetry=reporter}
-     modifyIORef' (registryClients registry) (M.insert identity value)
-     pure value
-   pure (RemoteTarget client)
+   RemoteTarget <$> cachedClient registry saved identity
   else do
    require localAvailable 404 "Local corpora are unavailable on this device"
    selected <- local registry identity
@@ -143,6 +143,64 @@ registryRoute registry identity method path input = do
      writeIORef (registrySaved registry) $ put "remotes" (put identity updated $ get saved "remotes") saved
      saveRegistry registry
    pure result
+
+cachedClient :: Registry -> Value -> Text -> IO Client
+cachedClient registry saved identity = do
+ cache <- readIORef (registryClients registry)
+ case M.lookup identity cache of
+  Just value -> pure value
+  Nothing -> do
+   reporter <- readIORef (serviceTelemetry (registryService registry))
+   value <- newClient (get (get saved "remotes") identity) >>= \client -> pure client {clientTelemetry=reporter}
+   modifyIORef' (registryClients registry) (M.insert identity value)
+   pure value
+
+yokeRemote :: Registry -> Text -> IO Value
+yokeRemote registry identity = registryLock registry $ do
+ saved <- readIORef (registrySaved registry)
+ let remotes = get saved "remotes"
+ require (has remotes identity) (H.statusCode H.notFound404) "Unknown remote corpora"
+ writeIORef (registrySaved registry) (put "remotes" (put identity (put "yoke" (Bool True) (get remotes identity)) remotes) saved)
+ saveRegistry registry
+ pure (obj [("corpora",str identity),("yoke",Bool True)])
+
+yokeStatus :: Registry -> IO Value
+yokeStatus registry = obj . M.toList <$> readMVar (registryYoke registry)
+
+replicaFolder :: Registry -> Text -> IO FilePath
+replicaFolder registry identity = do
+ require (isJust (UUID.fromText identity)) (H.statusCode H.badRequest400) "Invalid corpora ID"
+ pure (serviceRoot (registryService registry) </> yokeReplicaFolder </> T.unpack identity)
+
+pullRemote :: Registry -> Text -> IO CatchUp
+pullRemote registry identity = do
+ client <- registryLock registry $ readIORef (registrySaved registry) >>= \saved -> cachedClient registry saved identity
+ folder <- replicaFolder registry identity
+ let fetchPath (Route route) = do
+      (code,body,_) <- clientRequest client "GET" route Nothing
+      require (code == H.statusCode H.ok200) code "The writer refused the replica request"
+      pure body
+ pullReplica fetchPath folder
+
+replicaRound :: Registry -> IO ()
+replicaRound registry = do
+ saved <- readIORef (registrySaved registry)
+ closed <- readIORef (registryClosed registry)
+ unless closed $ forM_ [named | (named,config) <- pairs (get saved "remotes"), boolean (get config "yoke")] $ \named -> do
+  outcome <- try (pullRemote registry named)
+  pulledAt <- now
+  report <- case outcome of
+   Right caught -> pure (merge (toJSON caught) (obj [("pulled_at",str pulledAt)]))
+   Left (problem :: SomeException) -> do
+    rethrowAsync problem
+    pure (obj [("error",str (exceptionMessage problem)),("pulled_at",str pulledAt)])
+  modifyMVar_ (registryYoke registry) (pure . M.insert named report)
+
+startReplicas :: Registry -> IO ()
+startReplicas registry = modifyMVar_ (registryReplicas registry) $ \running -> case running of
+ Just _ -> pure running
+ Nothing -> Just <$> Clock.subscribe (serviceClock (registryService registry))
+  (\tick -> when (tick `mod` yokeReplicaTicks == 0) (replicaRound registry))
 
 remoteAction :: Registry -> Bridge -> Text -> Value -> IO Value
 remoteAction registry bridge path input = registryLock registry $ do
@@ -273,6 +331,7 @@ closeRegistry :: Registry -> IO ()
 closeRegistry registry = do
  writeIORef (registryClosed registry) True
  modifyMVar_ (registryCleanup registry) $ \task -> mapM_ cancel task >> pure Nothing
+ modifyMVar_ (registryReplicas registry) $ \task -> mapM_ cancel task >> pure Nothing
  clients <- readIORef (registryClients registry)
  pending <- readIORef (registryPairClients registry)
  mapM_ revokeClient (M.elems clients ++ M.elems pending)

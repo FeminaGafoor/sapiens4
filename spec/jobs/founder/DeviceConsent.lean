@@ -119,6 +119,28 @@ def keepOneHostKeyAcrossPairings : IO Unit := withRelay fun relay admin =>
       let restarted ← IO.ofExcept <| stringField (← invitationFor host relay admin) "desktop"
       IO.ofExcept <| requireThat "restart made a new host key" (restarted == original)
 
+def keepReplicaThroughRelay : IO Unit := withRelay fun relay admin =>
+  IO.FS.withTempDir fun authorityDir => IO.FS.withTempDir fun deviceDir => do
+    let (owner, identity) ← withHost authorityDir fun authority => do
+      let owner ← authority.agent "Replicated"
+      let identity ← IO.ofExcept <| stringField (← authority.api "GET" "/api/corpora") "id"
+      let qr ← invitationFor authority relay admin
+      withHost deviceDir fun device => do
+        let (pairing, pending) ← requestPairing authority device qr
+        approvePairing authority device pairing (← IO.ofExcept <| pending.getObjVal? "peer")
+        let enabled ← device.api "POST" ("/api/host/yoke/" ++ identity) (Json.mkObj [])
+        IO.ofExcept <| fieldsMatch enabled (json% {corpora: $(identity), yoke: true})
+        let pulled ← untilSome "replica pull through the relay" do
+          let status ← device.api "GET" "/api/host/yoke"
+          let some entry := (status.getObjVal? identity).toOption | return none
+          let some applied := (entry.getObjValAs? Nat "applied").toOption | return none
+          return if applied > 0 then some entry else none
+        IO.ofExcept <| fieldsMatch pulled (json% {skipped: 0})
+      return (owner, identity)
+    withHost (deviceDir / "yoke" / identity) fun replica => do
+      let agents ← IO.ofExcept <| (← replica.state).getObjVal? "agents"
+      IO.ofExcept <| fieldsMatch (← IO.ofExcept <| uniqueRecord agents "id" (toJson owner)) (json% {name: "Replicated"})
+
 private structure Mailbox where
   relay : String
   path : String

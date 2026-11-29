@@ -1,4 +1,4 @@
-module YokeReplay (catchUpMain) where
+module YokeReplay (Fetch, Route(..), catchUpMain, pullReplica) where
 
 import qualified Append4.KV as K
 import qualified AppStorage as A
@@ -23,17 +23,25 @@ import Types (at, failure, num, obj, readJSON, str, writeJSON)
 import Yoke (Refusal(..), ReplayStep(..), cursorKey, echoOf, followable, planPage, replayStep, writerKey)
 import YokeWire (CatchUp(..), HistoryPage(..), Writer(..), decodePage, decodeWriter, encodeCatchUp)
 
+newtype Route = Route Text
+
+type Fetch = Route -> IO BL.ByteString
+
 catchUpMain :: Text -> FilePath -> IO ExitCode
 catchUpMain from directory = do
- root <- makeAbsolute directory
  manager <- newManager defaultManagerSettings
- Writer corpora named <- fetch decodeWriter manager (from <> "/api/corpora")
- source <- maybe (failure (H.statusCode H.conflict409) writerNotReady) pure named
- adoptCorpora root corpora
- result <- bracket (Migrations.openCorpora root) K.closeStore
-  (\store -> catchUp manager from store source yokeStart yokeStart)
+ result <- pullReplica (httpFetch manager from) directory
  BL.putStrLn (encodeCatchUp result)
  pure ExitSuccess
+
+pullReplica :: Fetch -> FilePath -> IO CatchUp
+pullReplica fetchPath directory = do
+ root <- makeAbsolute directory
+ Writer corpora named <- fetched fetchPath decodeWriter (Route "/api/corpora")
+ source <- maybe (failure (H.statusCode H.conflict409) writerNotReady) pure named
+ adoptCorpora root corpora
+ bracket (Migrations.openCorpora root) K.closeStore
+  (\store -> catchUp fetchPath store source yokeStart yokeStart)
 
 writerNotReady :: Text
 writerNotReady = "The writer has no environment yet. Open its Sapiens4 window once."
@@ -52,21 +60,25 @@ adoptCorpora root corpora = do
   unless (at saved "corpora_id" == corpora) (failure (H.statusCode H.conflict409) "This data folder belongs to another corpora")
  else writeJSON identityPath (obj [("version",num identityFileVersion),("corpora_id",str corpora)])
 
-fetch :: (BL.ByteString -> Either String a) -> Manager -> Text -> IO a
-fetch decoder manager url = do
- request <- parseUrlThrow (T.unpack url)
- response <- httpLbs request { requestHeaders = [("X-Sapiens-Local", "1")] } manager
- either (failure (H.statusCode H.badGateway502) . T.pack) pure (decoder (responseBody response))
+httpFetch :: Manager -> Text -> Fetch
+httpFetch manager from (Route route) = do
+ request <- parseUrlThrow (T.unpack (from <> route))
+ responseBody <$> httpLbs request { requestHeaders = [("X-Sapiens-Local", "1")] } manager
+
+fetched :: Fetch -> (BL.ByteString -> Either String a) -> Route -> IO a
+fetched fetchPath decoder route = do
+ raw <- fetchPath route
+ either (failure (H.statusCode H.badGateway502) . T.pack) pure (decoder raw)
 
 storedValue :: FromJSON a => K.Store -> Text -> IO (Maybe a)
 storedValue store key = A.getValue store key >>= fmap join . traverse decodeStored
  where
   decodeStored raw = either (failure (H.statusCode H.internalServerError500) . T.pack) pure (parseEither parseJSON raw)
 
-catchUp :: Manager -> Text -> K.Store -> EnvironmentId -> Integer -> Integer -> IO CatchUp
-catchUp manager from store source applied skipped = do
+catchUp :: Fetch -> K.Store -> EnvironmentId -> Integer -> Integer -> IO CatchUp
+catchUp fetchPath store source applied skipped = do
  after <- K.getValue store (cursorKey source) >>= maybe (pure yokeStart) K.integerValue
- page <- fetch decodePage manager (from <> "/api/yoke/history?after=" <> T.pack (show after))
+ page <- fetched fetchPath decodePage (Route ("/api/yoke/history?after=" <> T.pack (show after)))
  unless (pageEnvironment page == source) (failure (H.statusCode H.conflict409) "The writer changed while catching up")
  followed <- storedValue store writerKey
  either (failure (H.statusCode H.conflict409) . refusal) pure (followable source (pageWriter page) followed)
@@ -76,7 +88,7 @@ catchUp manager from store source applied skipped = do
       echoes = genericLength (filter (echoOf self) (pageAppends page))
       copied = genericLength (pageAppends page) - echoes
   mapM_ (apply store) (planPage self source (pageAppends page))
-  catchUp manager from store source (applied + copied) (skipped + echoes)
+  catchUp fetchPath store source (applied + copied) (skipped + echoes)
 
 apply :: K.Store -> K.Transaction -> IO ()
 apply store step = do

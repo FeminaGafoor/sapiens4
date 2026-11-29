@@ -136,6 +136,7 @@ openLocal clock gate reporterRef browser startWorkers choice root requested mana
    transcriber <- newMVar (pure ())
    let activate = modifyMVar_ activated $ \done -> if done then pure True else do
         startRegistry registry
+        startReplicas registry
         Service.startService service
         unless managed $ do
          reporter <- readIORef (serviceTelemetry service)
@@ -276,6 +277,8 @@ httpApplication service bridge registry onboarding port req respond = respond =<
    ("POST",["","api","host","local"]) -> jsonResponse 201 <$> registryCreate r data_
    ("POST",["","api","host","pair"]) -> jsonResponse 202 <$> beginPair r data_
    (m,["","api","host","pair",ident]) | m `elem` ["GET","POST"] -> jsonResponse 200 <$> pairing r ident write
+   ("GET",["","api","host","yoke"]) -> jsonResponse (statusCode ok200) <$> yokeStatus r
+   ("POST",["","api","host","yoke",ident]) -> jsonResponse (statusCode ok200) <$> yokeRemote r ident
    (_,"":"api":"host":"corpora":ident:rest) -> do
     (code,raw,mime) <- registryRoute r ident method ("/"<>T.intercalate "/" rest<>TE.decodeUtf8 (rawQueryString req)) body
     pure (response code raw mime)
