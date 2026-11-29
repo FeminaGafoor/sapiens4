@@ -279,6 +279,7 @@ httpApplication service bridge registry onboarding port req respond = respond =<
    (m,["","api","host","pair",ident]) | m `elem` ["GET","POST"] -> jsonResponse 200 <$> pairing r ident write
    ("GET",["","api","host","yoke"]) -> jsonResponse (statusCode ok200) <$> yokeStatus r
    ("POST",["","api","host","yoke",ident]) -> jsonResponse (statusCode ok200) <$> yokeRemote r ident
+   ("POST",["","api","host","yoke",ident,"takeover"]) -> jsonResponse (statusCode accepted202) <$> requestTakeover r ident
    (_,"":"api":"host":"corpora":ident:rest) -> do
     (code,raw,mime) <- registryRoute r ident method ("/"<>T.intercalate "/" rest<>TE.decodeUtf8 (rawQueryString req)) body
     pure (response code raw mime)

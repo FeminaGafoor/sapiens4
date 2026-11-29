@@ -11,7 +11,7 @@ import Client
 import Crypto (confirmationCode)
 import Setup
 import qualified Clock
-import Config (yokeReplicaFolder, yokeReplicaTicks)
+import Config (yokeReplicaFolder, yokeReplicaTicks, yokeTakeoverRounds)
 import YokeReplay (Route(..), pullReplica)
 import YokeWire (CatchUp)
 import Control.Concurrent
@@ -53,6 +53,7 @@ data Registry = Registry
  , registryCleanup :: MVar (Maybe (Async ()))
  , registryReplicas :: MVar (Maybe (Async ()))
  , registryYoke :: MVar (M.Map Text Value)
+ , registryReplicaGate :: MVar ()
  }
 
 localAvailable :: Bool
@@ -69,7 +70,7 @@ newRegistry service bridge openChild = do
  registry <- Registry service bridge openChild <$> newMVar () <*> newIORef saved
    <*> newIORef M.empty <*> newIORef M.empty
    <*> newIORef M.empty <*> newIORef M.empty <*> newIORef False <*> newMVar Nothing
-   <*> newMVar Nothing <*> newMVar M.empty
+   <*> newMVar Nothing <*> newMVar M.empty <*> newMVar ()
  recoverRelays registry
  pure registry
 
@@ -182,19 +183,85 @@ pullRemote registry identity = do
       pure body
  pullReplica fetchPath folder
 
+requestTakeover :: Registry -> Text -> IO Value
+requestTakeover registry identity = registryLock registry $ do
+ saved <- readIORef (registrySaved registry)
+ let remotes = get saved "remotes"
+ require (has remotes identity && boolean (get (get remotes identity) "yoke")) (H.statusCode H.notFound404) "This corpora has no replica"
+ writeIORef (registrySaved registry) (put "remotes" (put identity (put "takeover" (Bool True) (get remotes identity)) remotes) saved)
+ saveRegistry registry
+ pure (obj [("corpora",str identity),("takeover",str "requested")])
+
+data ReplicaStep = PullReplica | TakeOverReplica
+
+replicaStep :: Value -> Value -> ReplicaStep
+replicaStep config status
+ | boolean (get config "takeover") || int (get status "failures") >= yokeTakeoverRounds = TakeOverReplica
+ | otherwise = PullReplica
+
+unreachable :: SomeException -> Bool
+unreachable problem = case fromException problem of
+ Just (APIError code _) -> code == H.statusCode H.serviceUnavailable503
+ Nothing -> False
+
+takeOverReplica :: Registry -> Text -> IO Value
+takeOverReplica registry named = do
+ folder <- replicaFolder registry named
+ target <- childPath (serviceRoot (registryService registry)) named
+ copied <- doesFileExist (folder </> "corpora-identity.json")
+ require copied (H.statusCode H.conflict409) "The replica has not copied anything yet"
+ registryLock registry $ mask_ $ do
+  saved <- readIORef (registrySaved registry)
+  let remotes = get saved "remotes"
+      formers = fallback (get saved "former_writers") empty
+  stale <- atomicModifyIORef' (registryClients registry) (\cache -> (M.delete named cache, M.lookup named cache))
+  mapM_ closeClient stale
+  createDirectoryIfMissing True (takeDirectory target)
+  renameDirectory folder target
+  writeIORef (registrySaved registry)
+   $ put "former_writers" (put named (remove ["yoke","takeover"] (get remotes named)) formers)
+   $ put "locals" (arr (items saved "locals" ++ [str named]))
+   $ put "remotes" (remove [named] remotes) saved
+  saveRegistry registry
+ pure (obj [("corpora",str named),("location",str "Local")])
+
+claimTaken :: Registry -> Text -> IO ()
+claimTaken registry named = do
+ selected <- registryLock registry (local registry named)
+ void (Service.dispatch Telemetry.Direct (registryService selected) "POST" "/api/yoke/claim" (Just empty))
+ registryLock registry $ do
+  current <- readIORef (registrySaved registry)
+  let formers = get current "former_writers"
+  writeIORef (registrySaved registry) (put "former_writers" (put named (put "claimed" (Bool True) (get formers named)) formers) current)
+  saveRegistry registry
+
 replicaRound :: Registry -> IO ()
-replicaRound registry = do
+replicaRound registry = withMVar (registryReplicaGate registry) $ \_ -> do
  saved <- readIORef (registrySaved registry)
  closed <- readIORef (registryClosed registry)
- unless closed $ forM_ [named | (named,config) <- pairs (get saved "remotes"), boolean (get config "yoke")] $ \named -> do
-  outcome <- try (pullRemote registry named)
-  pulledAt <- now
-  report <- case outcome of
-   Right caught -> pure (merge (toJSON caught) (obj [("pulled_at",str pulledAt)]))
-   Left (problem :: SomeException) -> do
-    rethrowAsync problem
-    pure (obj [("error",str (exceptionMessage problem)),("pulled_at",str pulledAt)])
-  modifyMVar_ (registryYoke registry) (pure . M.insert named report)
+ unless closed $ do
+  forM_ [(named,config) | (named,config) <- pairs (get saved "remotes"), boolean (get config "yoke")] $ \(named,config) -> do
+   previous <- M.findWithDefault empty named <$> readMVar (registryYoke registry)
+   outcome <- try $ case replicaStep config previous of
+    PullReplica -> toJSON <$> pullRemote registry named
+    TakeOverReplica -> takeOverReplica registry named
+   pulledAt <- now
+   report <- case outcome of
+    Right result -> pure (merge result (obj [("pulled_at",str pulledAt)]))
+    Left (problem :: SomeException) -> do
+     rethrowAsync problem
+     let failures = int (get previous "failures")
+     pure (obj [("error",str (exceptionMessage problem)),("pulled_at",str pulledAt)
+      ,("failures",num (if unreachable problem then succ failures else failures))])
+   modifyMVar_ (registryYoke registry) (pure . M.insert named report)
+  forM_ [named | (named,config) <- pairs (get saved "former_writers"), not (boolean (get config "claimed"))] $ \named -> do
+   claimed <- try (claimTaken registry named)
+   note <- case claimed of
+    Right () -> pure (obj [("location",str "Local"),("claimed",Bool True)])
+    Left (problem :: SomeException) -> do
+     rethrowAsync problem
+     pure (obj [("location",str "Local"),("claim_error",str (exceptionMessage problem))])
+   modifyMVar_ (registryYoke registry) (pure . M.insertWith (flip merge) named note)
 
 startReplicas :: Registry -> IO ()
 startReplicas registry = modifyMVar_ (registryReplicas registry) $ \running -> case running of
