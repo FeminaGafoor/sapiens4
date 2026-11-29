@@ -4,6 +4,7 @@ import Types
 import qualified Telemetry
 import qualified TelemetryWire
 import Crypto
+import HostKeys (HostKeys(..))
 import Transport
 import Control.Concurrent.MVar
 import Control.Concurrent.STM (atomically, isEmptyTMVar)
@@ -119,12 +120,14 @@ validateInvitation time value = do
  void (decodeBase64 (get value "desktop") (Just 32))
  pure relay
 
-invitation :: Value -> IO Client
-invitation value = do
+invitation :: IO HostKeys -> Value -> IO Client
+invitation loadKeys value = do
  time <- seconds
  relay <- validated (validateInvitation time value)
- (private,public) <- keypair
- newClient (obj [("relay",str relay),("room",get value "room"),("token",get value "token"),("desktop",get value "desktop"),("private",str private),("public",str public)])
+ owned <- loadKeys
+ newClient (obj
+  [("relay",str relay),("room",get value "room"),("token",get value "token"),("desktop",get value "desktop")
+  ,("private",str (hostPrivate owned)),("public",str (hostPublic owned))])
 pairClient :: Client -> Value -> IO Value
 pairClient c value = do
  time <- seconds

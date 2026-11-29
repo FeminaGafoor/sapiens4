@@ -39,7 +39,7 @@ import System.Timeout (timeout)
 import TelemetryModel
 import TelemetryProtocol
 import TelemetryWire
-import TelemetryDevice
+import Environment
 
 queueLimit, requestTimeoutMicros :: Int
 queueLimit = 100
