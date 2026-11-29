@@ -44,7 +44,8 @@ def browserJobs : List Job := [
   ("Keep one host key across pairings and restart", Founder.keepOneHostKeyAcrossPairings),
   ("Keep one environment across restart", User.keepOneEnvironmentAcrossRestart),
   ("Share history without device keys", User.shareHistoryWithoutDeviceKeys),
-  ("Catch up from another machine without repeating", User.catchUpWithoutRepeating)]
+  ("Catch up from another machine without repeating", User.catchUpWithoutRepeating),
+  ("Hand the writer back and forth without echoes", User.handOverWriterWithoutEchoes)]
 
 def desktopJobs : List Job := [
   ("Desktop messaging and reply persistence", User.sendAndReadOneDesktopReply),

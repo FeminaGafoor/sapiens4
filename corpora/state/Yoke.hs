@@ -1,9 +1,14 @@
-module Yoke (ReplayStep(..), cursorKey, planApply, readAfter, replayStep, shareable) where
+module Yoke
+ ( ReplayStep(..), Refusal(..), WriterClaim(..)
+ , claimNext, cursorKey, echoOf, followable, planApply, planPage, readAfter, replayStep, shareable, writerKey ) where
 
 import qualified Append4.KV as K
+import Data.Aeson (FromJSON(..), ToJSON(..), object, withObject, (.:), (.=))
+import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Read as R
+import Config (yokeFirstTerm)
 import Environment (EnvironmentId(..))
 
 afterPrefix :: Text
@@ -17,6 +22,9 @@ yokePrefix = "yoke/"
 
 cursorSuffix :: Text
 cursorSuffix = "/after"
+
+writerName :: Text
+writerName = "writer"
 
 readAfter :: Text -> Maybe Integer
 readAfter query = T.stripPrefix afterPrefix query >>= whole . R.decimal
@@ -37,12 +45,59 @@ shareable item = item { K.transactions = map shared (K.transactions item) }
 cursorKey :: EnvironmentId -> Text
 cursorKey (EnvironmentId source) = devicePrefix <> yokePrefix <> source <> cursorSuffix
 
+writerKey :: Text
+writerKey = yokePrefix <> writerName
+
+replayPrefix :: EnvironmentId -> Text
+replayPrefix (EnvironmentId name) = yokePrefix <> name <> "/"
+
+replayId :: EnvironmentId -> K.Append -> Text
+replayId source item = replayPrefix source <> T.pack (show (K.appendId item))
+
+cursorSet :: EnvironmentId -> K.Append -> K.Mutation
+cursorSet source item = K.Set (cursorKey source) (K.integerAtom (K.appendId item))
+
 planApply :: EnvironmentId -> K.Append -> K.Transaction
-planApply source@(EnvironmentId name) item = K.Transaction replayId [] (shared ++ [cursor])
+planApply source item = K.Transaction (replayId source item) [] (shared ++ [cursorSet source item])
  where
-  replayId = yokePrefix <> name <> "/" <> T.pack (show (K.appendId item))
   shared = concatMap K.mutations (K.transactions (shareable item))
-  cursor = K.Set (cursorKey source) (K.integerAtom (K.appendId item))
+
+cursorOnly :: EnvironmentId -> K.Append -> K.Transaction
+cursorOnly source item = K.Transaction (replayId source item) [] [cursorSet source item]
+
+echoOf :: Maybe EnvironmentId -> K.Append -> Bool
+echoOf self item = maybe False mirrored self
+ where
+  steps = K.transactions item
+  mirrored place = not (null steps) && all (T.isPrefixOf (replayPrefix place) . K.transactionId) steps
+
+planPage :: Maybe EnvironmentId -> EnvironmentId -> [K.Append] -> [K.Transaction]
+planPage self source page = map (planApply source) kept ++ closing
+ where
+  kept = filter (not . echoOf self) page
+  closing = [cursorOnly source final | final <- maybeToList (listToMaybe (reverse page)), echoOf self final]
+
+data WriterClaim = WriterClaim { claimEnvironment :: EnvironmentId, claimTerm :: Integer } deriving (Eq, Show)
+
+instance ToJSON WriterClaim where
+ toJSON claim = object ["environment" .= claimEnvironment claim, "term" .= claimTerm claim]
+
+instance FromJSON WriterClaim where
+ parseJSON = withObject "Writer claim" (\o -> WriterClaim <$> o .: "environment" <*> o .: "term")
+
+claimNext :: EnvironmentId -> Maybe WriterClaim -> WriterClaim
+claimNext holder known = case known of
+ Just held | claimEnvironment held == holder -> held
+ Just held -> WriterClaim holder (succ (claimTerm held))
+ Nothing -> WriterClaim holder yokeFirstTerm
+
+data Refusal = NotTheWriter | StaleTerm deriving (Eq, Show)
+
+followable :: EnvironmentId -> Maybe WriterClaim -> Maybe WriterClaim -> Either Refusal ()
+followable source theirs followed
+ | maybe False ((/= source) . claimEnvironment) theirs = Left NotTheWriter
+ | fmap claimTerm theirs < fmap claimTerm followed = Left StaleTerm
+ | otherwise = Right ()
 
 data ReplayStep = Replayed | ReplayRejected K.Outcome deriving (Eq, Show)
 

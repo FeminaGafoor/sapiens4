@@ -33,7 +33,7 @@ import qualified Store as DB
 import qualified AppStorage as A
 import qualified Append4.KV as K
 import Environment (EnvironmentRecord(..))
-import Yoke (readAfter, shareable)
+import Yoke (WriterClaim, claimNext, readAfter, shareable, writerKey)
 import Config (yokeHistoryLimit)
 import qualified Network.HTTP.Types as H
 import qualified Migrations
@@ -216,7 +216,18 @@ yokeHistory s query = do
  after <- maybe (failure (H.statusCode H.badRequest400) "Expected after as a whole number") pure (readAfter query)
  source <- loadValue s environmentKey (Nothing :: Maybe EnvironmentRecord)
  page <- K.historyPage (serviceStore s) after yokeHistoryLimit
- pure (obj [("environment",toJSON (environmentId <$> source)),("appends",toJSON (map shareable page))])
+ standing <- loadValue s writerKey (Nothing :: Maybe WriterClaim)
+ pure (obj [("environment",toJSON (environmentId <$> source)),("writer",toJSON standing),("appends",toJSON (map shareable page))])
+placeless :: Text
+placeless = "This machine has no environment yet. Open its Sapiens4 window once."
+yokeClaim :: Service -> IO Value
+yokeClaim s = do
+ ownPlace <- loadValue s environmentKey (Nothing :: Maybe EnvironmentRecord)
+ holder <- maybe (failure (H.statusCode H.conflict409) placeless) (pure . environmentId) ownPlace
+ held <- loadValue s writerKey (Nothing :: Maybe WriterClaim)
+ let claimed = claimNext holder held
+ unless (Just claimed == held) (saveValue s writerKey claimed)
+ pure (toJSON claimed)
 dispatch :: Telemetry.RequestTransport -> Service -> Text -> Text -> Maybe Value -> IO (Int,BL.ByteString,Text)
 dispatch _ s "PUT" "/api/model-settings" body = do
  requested <- decodeValue 400 (fromMaybe Null body)
@@ -248,6 +259,7 @@ dispatch transport s method target body = locked s $ do
   ("GET",["api","corpora","operations",operation]) -> json 200 $ do identity<-corporaIdentity s; pure (obj [("applied",Bool (has (toJSON (corporaOperations cfg)) operation)),("corpora",identity)])
   ("PUT",["api","corpora","lifecycle"]) -> json 200 (Mgt.lifecycle s d)
   ("GET",["api","yoke","history"]) -> json (H.statusCode H.ok200) (yokeHistory s query)
+  ("POST",["api","yoke","claim"]) -> json (H.statusCode H.ok200) (yokeClaim s)
   ("GET",["api","decision-prompts"]) -> json 200 (obj . (:[]) . ("prompts",) . arr <$> D.templates s)
   ("PUT",["api","decision-prompts",node]) -> json 200 (D.editTemplate s node d)
   ("GET",["api","agents",a,"tasks"]) -> do
