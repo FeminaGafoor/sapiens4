@@ -27,4 +27,14 @@ def requireAnOpenBrowserForRemoteCrypto : IO Unit := withRelay fun relay admin =
       IO.ofExcept <| fieldsMatch (← host.api "GET" "/api/host/crypto") (json% {connected: true})
       discard <| host.api "POST" "/api/remote/revoke" (json% {})
 
+def encryptRemoteControlInAHeadlessBrowser : IO Unit := withRelay fun relay admin => do
+  let browser ← testBrowser
+  IO.FS.withTempDir fun directory => withHeadlessHost browser directory fun host => do
+    discard <| untilSome "headless browser crypto" (timeoutMs := 30000) do
+      let state ← host.api "GET" "/api/host/crypto"
+      return if state.getObjValD "connected" == toJson true then some () else none
+    let pairing ← host.api "POST" "/api/remote/pair" (json% {relay: $(relay), token: $(admin)}) 201
+    discard <| IO.ofExcept <| pairing.getObjVal? "qr"
+    discard <| host.api "POST" "/api/remote/revoke" (json% {})
+
 end Spec.SystemJobs

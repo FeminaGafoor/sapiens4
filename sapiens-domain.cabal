@@ -97,6 +97,7 @@ common host
     Setup,
     Transport,
     Routines,
+    HeadlessBrowser,
     HostServer,
     Service,
     Store,

@@ -14,6 +14,7 @@ import Assets
 import HTTP
 import Bridge
 import BrowserCrypto
+import HeadlessBrowser (startHeadlessBrowser)
 import Registry
 import qualified Onboarding as O
 import Voice (startTranscriber)
@@ -70,11 +71,16 @@ startHost consent root port preparing = mask $ \restore -> do
  browser <- newBrowserCrypto
  unless preparing startReporter
  (assigned,host) <- restore (openLocal clock gate reporter browser (not preparing) choice root port False) `onException` (closeReporter `finally` Clock.stop clock)
+ headless <- newMVar Nothing
  let service = registryService (localRegistry host)
+     startBrowser = when (context==Telemetry.Headless) $ modifyMVar_ headless $
+      maybe (Just <$> startHeadlessBrowser browser assigned) (pure . Just)
+     stopBrowser = modifyMVar_ headless (\running -> sequence_ running >> pure Nothing)
      activate = do
       assertDataAvailable (serviceRoot service)
       startReporter
       openedHosts host >>= mapM_ startLocal
+      startBrowser
       openAdmission gate
      prepare = do
       closeAdmission gate
@@ -90,7 +96,14 @@ startHost consent root port preparing = mask $ \restore -> do
       occupied <- busyHosts
       when occupied (openAdmission gate)
       pure (not occupied)
- pure (Host assigned service (stopLocal host `finally` (closeReporter `finally` Clock.stop clock)) activate busyHosts (quiesce `onException` openAdmission gate) (openAdmission gate) prepare)
+ unless preparing startBrowser `onException` stopLocal host
+ let stop = stopBrowser `finally` (stopLocal host `finally` (closeReporter `finally` Clock.stop clock))
+ pure (Host assigned service stop activate busyHosts (quiesce `onException` openAdmission gate) (openAdmission gate) prepare)
+
+holdOpen :: WS.ServerApp
+holdOpen pending = do
+ conn <- WS.acceptRequest pending
+ forever (void (WS.receiveDataMessage conn)) `catch` \(_::WS.ConnectionException) -> pure ()
 
 openLocal :: Clock.Clock -> Admission -> IORef (Maybe Telemetry.Telemetry) -> BrowserCrypto -> Bool -> StorageChoice -> FilePath -> Int -> Bool -> IO (Int,LocalHost)
 openLocal clock gate reporterRef browser startWorkers choice root requested managed = do
@@ -163,6 +176,14 @@ localRequest port write headers = do
 
 application :: Service -> Bridge -> Maybe Registry -> Maybe O.Onboarding -> Int -> Application
 application service bridge registry onboarding port req respond
+ | ["api","host","alive"] <- pathInfo req = do
+    result <- try $ do
+     validated (localRequest port False (requestHeaders req))
+     require (isWebSocketsReq req && lookup hOrigin (requestHeaders req) /= Nothing) 403 "Same-origin host window required"
+    case result of
+     Left (APIError code message) -> respond (jsonResponse code (obj [("error",str message)]))
+     Right () -> websocketsOr WS.defaultConnectionOptions holdOpen
+      (\_ send -> send (jsonResponse 400 (obj [("error",str "WebSocket required")]))) req respond
  | ["api","host","crypto"] <- pathInfo req = do
     result <- try $ do
      validated (localRequest port False (requestHeaders req))

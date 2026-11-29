@@ -36,6 +36,7 @@ def headlessJobs : List Job := [
 def browserJobs : List Job := [
   ("Browser bindings, crypto and onboarding", SystemJobs.preserveBrowserApplicationBehavior),
   ("Remote crypto requires an open browser", SystemJobs.requireAnOpenBrowserForRemoteCrypto),
+  ("Remote crypto in a headless browser", SystemJobs.encryptRemoteControlInAHeadlessBrowser),
   ("Resume remote work after reopening", Founder.resumeRemoteWorkWhenBrowserReopens),
   ("Deduplicate remote work across restart", Founder.processRedeliveredRemoteWorkOnce),
   ("Consent withdrawal before pairing approval", Founder.withdrawConsentBeforeTheOtherDeviceApproves),
