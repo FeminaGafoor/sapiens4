@@ -1,7 +1,9 @@
-module TelemetryDevice
- ( nativeOS, readNativeDevice ) where
+module Environment
+ ( nativeOS, readNativeDevice
+ , EnvironmentId(..), EnvironmentRecord(..), deviceKey, sameDevice ) where
 
 import Control.Exception
+import Data.Aeson
 import Crypto.Hash.SHA256 (hmac)
 import qualified Data.ByteString as B
 import Data.Char (isHexDigit)
@@ -20,6 +22,27 @@ import TelemetryModel
 
 nativeOS :: ClientOS
 nativeOS = case os of "darwin" -> MacOS; "mingw32" -> Windows; "linux" -> Linux; _ -> UnknownOS
+
+newtype EnvironmentId = EnvironmentId Text deriving (Eq, Show)
+instance ToJSON EnvironmentId where
+ toJSON (EnvironmentId key) = String key
+instance FromJSON EnvironmentId where
+ parseJSON = withText "Environment ID" (pure . EnvironmentId)
+
+data EnvironmentRecord = EnvironmentRecord { environmentId :: EnvironmentId, environmentDevice :: Maybe Text } deriving (Eq, Show)
+instance ToJSON EnvironmentRecord where
+ toJSON record = object ["id" .= environmentId record, "device" .= environmentDevice record]
+instance FromJSON EnvironmentRecord where
+ parseJSON = withObject "Environment" (\o -> EnvironmentRecord <$> o .: "id" <*> o .:? "device")
+
+deviceKey :: DeviceIdentity -> Text
+deviceKey (DeviceIdentity _ key) = key
+
+sameDevice :: Maybe Text -> EnvironmentRecord -> Bool
+sameDevice current record = case (current, environmentDevice record) of
+ (Just now, Just saved) -> now == saved
+ (Just _, Nothing) -> True
+ (Nothing, _) -> True
 
 deviceNamespace :: B.ByteString
 deviceNamespace = "sapiens4.telemetry.device.v1:"
