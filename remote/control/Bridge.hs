@@ -154,7 +154,9 @@ pairingProof time proof config peer message = do
  check (at message "kind"=="pair" && expiry (get config "expires")>time && has message "secret" && proof) 400 "Invalid pairing proof"
  let pending = get config "pending"
  check (pending==Null || get pending "peer"==peer) 400 "Another phone is awaiting approval"
- pure (put "pending" (obj [("peer",peer),("id",get message "id"),("device_info",cleanDeviceInfo (get message "device_info")),("telemetry_context",TelemetryWire.clientContextValue (TelemetryWire.parseClientContext (get message "telemetry_context")))]) config)
+ let context = TelemetryWire.clientContextValue (TelemetryWire.parseClientContext (get message "telemetry_context"))
+ pure (put "pending" (obj [("peer",peer),("id",get message "id")
+  ,("device_info",cleanDeviceInfo (get message "device_info")),("telemetry_context",context)]) config)
 
 approvePairing :: Bridge -> Value -> IO Value
 approvePairing b input = modifyMVar (bridgeConfig b) $ \config -> do

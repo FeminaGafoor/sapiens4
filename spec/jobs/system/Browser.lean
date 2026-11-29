@@ -11,7 +11,6 @@ def preserveBrowserApplicationBehavior : IO Unit := IO.FS.withTempDir fun direct
       if System.Platform.isWindows || System.Platform.isOSX then
         desktop.pressControl control label
       else
-        -- Chrome's AT-SPI controls may lack a press action; use their keyboard interaction.
         let role ← IO.ofExcept <| stringField control "role"
         let title ← IO.ofExcept <| stringField control "title"
         let description ← IO.ofExcept <| stringField control "description"

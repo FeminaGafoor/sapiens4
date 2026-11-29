@@ -5,7 +5,6 @@ namespace Spec
 
 abbrev CryptoWindow := Json → IO Json
 
--- Preserve Unicode while using the Linux driver's guarded ASCII keyboard path.
 def fixtureRequest (value : Json) : String :=
   let escape := fun (n : Nat) =>
     let digits := Nat.toDigits 16 n
@@ -16,13 +15,12 @@ def fixtureRequest (value : Json) : String :=
     else escape (55296 + (c.toNat - 65536) / 1024) ++
       escape (56320 + (c.toNat - 65536) % 1024)) ""
 
-example : (Json.parse (fixtureRequest (toJson "café 🧬"))).toOption == some (toJson "café 🧬") := by native_decide
-example : (fixtureRequest (toJson (String.singleton (Char.ofNat 127)))).toList.all
-    (fun c => c.toNat ≥ 32 && c.toNat < 127) := by native_decide
+#guard (Json.parse (fixtureRequest (toJson "café 🧬"))).toOption == some (toJson "café 🧬")
+#guard (fixtureRequest (toJson (String.singleton (Char.ofNat 127)))).toList.all
+    (fun c => c.toNat ≥ 32 && c.toNat < 127)
 
 def Desktop.fixtureField (desktop : Desktop) (label : String) : IO Json :=
   untilSome label do
-    -- Readonly fields need not be enabled or exposed with an editable-text role.
     let fields ← if Platform.isWindows || Platform.isOSX then
       desktop.findRole (if Platform.isWindows then "AXTextField" else "AXTextArea")
       else desktop.find #["--description", label]
