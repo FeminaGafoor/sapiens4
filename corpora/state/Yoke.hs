@@ -1,9 +1,12 @@
 module Yoke
  ( ReplayStep(..), Refusal(..), WriterClaim(..)
- , claimNext, cursorKey, echoOf, followable, planApply, planPage, readAfter, replayStep, shareable, writerKey ) where
+ , acceptFollow, claimNext, cursorKey, echoOf, environmentKey, followable, freshAppends, mayWrite, needsRollback, outranked, planApply, planPage
+ , planRollback, readAfter, replayStep, rolledAtKey, rolledTermKey, shareable, writerElsewhere, writerKey ) where
 
+import qualified Append4.Key as Key
 import qualified Append4.KV as K
 import Data.Aeson (FromJSON(..), ToJSON(..), object, withObject, (.:), (.=))
+import qualified Data.Map.Strict as M
 import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -17,6 +20,9 @@ afterPrefix = "?after="
 devicePrefix :: Text
 devicePrefix = "local/"
 
+receiptPrefix :: Text
+receiptPrefix = "receipts/"
+
 yokePrefix :: Text
 yokePrefix = "yoke/"
 
@@ -26,6 +32,12 @@ cursorSuffix = "/after"
 writerName :: Text
 writerName = "writer"
 
+rolledTermSuffix :: Text
+rolledTermSuffix = "/rolled_term"
+
+rolledAtSuffix :: Text
+rolledAtSuffix = "/rolled_at"
+
 readAfter :: Text -> Maybe Integer
 readAfter query = T.stripPrefix afterPrefix query >>= whole . R.decimal
  where
@@ -33,7 +45,7 @@ readAfter query = T.stripPrefix afterPrefix query >>= whole . R.decimal
   whole (Left _) = Nothing
 
 deviceOnly :: Text -> Bool
-deviceOnly = T.isPrefixOf devicePrefix
+deviceOnly key = T.isPrefixOf devicePrefix key || T.isPrefixOf receiptPrefix key
 
 shareable :: K.Append -> K.Append
 shareable item = item { K.transactions = map shared (K.transactions item) }
@@ -43,10 +55,25 @@ shareable item = item { K.transactions = map shared (K.transactions item) }
    , K.conditions = filter (not . deviceOnly . fst) (K.conditions tx) }
 
 cursorKey :: EnvironmentId -> Text
-cursorKey (EnvironmentId source) = devicePrefix <> yokePrefix <> source <> cursorSuffix
+cursorKey = peerKey cursorSuffix
 
 writerKey :: Text
 writerKey = yokePrefix <> writerName
+
+writerCell :: Text -> Bool
+writerCell key = key == writerKey || T.isPrefixOf (writerKey <> "/") key
+
+environmentKey :: Text
+environmentKey = devicePrefix <> "environment"
+
+peerKey :: Text -> EnvironmentId -> Text
+peerKey suffix (EnvironmentId peer) = devicePrefix <> yokePrefix <> peer <> suffix
+
+rolledTermKey :: EnvironmentId -> Text
+rolledTermKey = peerKey rolledTermSuffix
+
+rolledAtKey :: EnvironmentId -> Text
+rolledAtKey = peerKey rolledAtSuffix
 
 replayPrefix :: EnvironmentId -> Text
 replayPrefix (EnvironmentId name) = yokePrefix <> name <> "/"
@@ -92,6 +119,38 @@ claimNext holder known = case known of
  Nothing -> WriterClaim holder yokeFirstTerm
 
 data Refusal = NotTheWriter | StaleTerm deriving (Eq, Show)
+
+acceptFollow :: EnvironmentId -> Maybe WriterClaim -> WriterClaim -> Either Refusal ()
+acceptFollow self held incoming
+ | claimEnvironment incoming == self = Left NotTheWriter
+ | fmap claimTerm held > Just (claimTerm incoming) = Left StaleTerm
+ | otherwise = Right ()
+
+writerElsewhere :: Maybe EnvironmentId -> Maybe WriterClaim -> Bool
+writerElsewhere self held = maybe False ((/= self) . Just . claimEnvironment) held
+
+mayWrite :: Maybe EnvironmentId -> Maybe WriterClaim -> Text -> Bool
+mayWrite self held key = not (writerElsewhere self held) || deviceOnly key || writerCell key
+
+outranked :: Maybe WriterClaim -> Maybe WriterClaim -> Bool
+outranked mine theirs = fmap claimTerm theirs > fmap claimTerm mine
+
+needsRollback :: Maybe Integer -> WriterClaim -> Bool
+needsRollback done claim = maybe True (< claimTerm claim) done
+
+planRollback :: WriterClaim -> Integer -> M.Map Text K.Value -> M.Map Text K.Value -> [K.Mutation]
+planRollback claim landing before now = undo ++ notes
+ where
+  peer = claimEnvironment claim
+  notes = [K.Set (rolledTermKey peer) (K.integerAtom (claimTerm claim)), K.Set (rolledAtKey peer) (K.integerAtom landing)]
+  shared = M.filterWithKey (\key _ -> not (deviceOnly key))
+  wanted = M.union (Key.flatten writerKey (toJSON claim)) (M.filterWithKey (\key _ -> not (writerCell key)) (shared before))
+  present = shared now
+  undo = [K.Delete key | key <- M.keys (M.difference present wanted)]
+   ++ [K.Set key value | (key, value) <- M.toList wanted, M.lookup key present /= Just value]
+
+freshAppends :: Integer -> [K.Append] -> [K.Append]
+freshAppends after = filter ((> after) . K.appendId)
 
 followable :: EnvironmentId -> Maybe WriterClaim -> Maybe WriterClaim -> Either Refusal ()
 followable source theirs followed

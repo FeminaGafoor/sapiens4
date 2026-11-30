@@ -8,10 +8,13 @@ import DataRoot
 import qualified Service as Service
 import Bridge
 import Client
-import Crypto (confirmationCode)
+import Crypto (confirmationCode, seconds)
 import Setup
 import qualified Clock
-import Config (yokeReplicaFolder, yokeReplicaTicks, yokeTakeoverRounds)
+import Config (yokeReplicaFolder, yokeReplicaTicks, yokeStandbySeconds, yokeTakeoverRounds)
+import Environment (EnvironmentId(..), EnvironmentRecord(..))
+import Population (environmentKey)
+import Yoke (WriterClaim, outranked, writerElsewhere, writerKey)
 import YokeReplay (Route(..), pullReplica)
 import YokeWire (CatchUp)
 import Control.Concurrent
@@ -54,6 +57,7 @@ data Registry = Registry
  , registryReplicas :: MVar (Maybe (Async ()))
  , registryYoke :: MVar (M.Map Text Value)
  , registryReplicaGate :: MVar ()
+ , registryReplicaClients :: MVar (M.Map Text Client)
  }
 
 localAvailable :: Bool
@@ -70,7 +74,7 @@ newRegistry service bridge openChild = do
  registry <- Registry service bridge openChild <$> newMVar () <*> newIORef saved
    <*> newIORef M.empty <*> newIORef M.empty
    <*> newIORef M.empty <*> newIORef M.empty <*> newIORef False <*> newMVar Nothing
-   <*> newMVar Nothing <*> newMVar M.empty <*> newMVar ()
+   <*> newMVar Nothing <*> newMVar M.empty <*> newMVar () <*> newMVar M.empty
  recoverRelays registry
  pure registry
 
@@ -173,9 +177,25 @@ replicaFolder registry identity = do
  require (isJust (UUID.fromText identity)) (H.statusCode H.badRequest400) "Invalid corpora ID"
  pure (serviceRoot (registryService registry) </> yokeReplicaFolder </> T.unpack identity)
 
+replicaClient :: Registry -> Text -> Value -> IO Client
+replicaClient registry identity config = modifyMVar (registryReplicaClients registry) $ \cache -> case M.lookup identity cache of
+ Just value -> pure (cache,value)
+ Nothing -> do
+  value <- newClient config
+  pure (M.insert identity value cache,value)
+
+closeWhenIdle :: Client -> IO ()
+closeWhenIdle client = void (forkIO (withMVar (clientGuard client) (const (closeClient client))))
+
+dropReplicaClient :: Registry -> Text -> IO ()
+dropReplicaClient registry identity = do
+ stale <- modifyMVar (registryReplicaClients registry) (\cache -> pure (M.delete identity cache,M.lookup identity cache))
+ mapM_ closeWhenIdle stale
+
 pullRemote :: Registry -> Text -> IO CatchUp
 pullRemote registry identity = do
- client <- registryLock registry $ readIORef (registrySaved registry) >>= \saved -> cachedClient registry saved identity
+ saved <- readIORef (registrySaved registry)
+ client <- replicaClient registry identity (get (get saved "remotes") identity)
  folder <- replicaFolder registry identity
  let fetchPath (Route route) = do
       (code,body,_) <- clientRequest client "GET" route Nothing
@@ -215,7 +235,8 @@ takeOverReplica registry named = do
   let remotes = get saved "remotes"
       formers = fallback (get saved "former_writers") empty
   stale <- atomicModifyIORef' (registryClients registry) (\cache -> (M.delete named cache, M.lookup named cache))
-  mapM_ closeClient stale
+  mapM_ closeWhenIdle stale
+  dropReplicaClient registry named
   createDirectoryIfMissing True (takeDirectory target)
   renameDirectory folder target
   writeIORef (registrySaved registry)
@@ -234,6 +255,71 @@ claimTaken registry named = do
   let formers = get current "former_writers"
   writeIORef (registrySaved registry) (put "former_writers" (put named (put "claimed" (Bool True) (get formers named)) formers) current)
   saveRegistry registry
+
+decodedBody :: BL.ByteString -> IO Value
+decodedBody raw = either (failure (H.statusCode H.badGateway502) . T.pack) pure (eitherDecode raw)
+
+stepDown :: Registry -> Text -> Value -> IO ()
+stepDown registry named config = do
+ folder <- childPath (serviceRoot (registryService registry)) named
+ target <- replicaFolder registry named
+ registryLock registry $ mask_ $ do
+  opened <- readIORef (registryLocals registry)
+  mapM_ stopLocal (M.lookup named opened)
+  modifyIORef' (registryLocals registry) (M.delete named)
+  renameDirectory folder target
+  saved <- readIORef (registrySaved registry)
+  writeIORef (registrySaved registry)
+   $ put "remotes" (put named (put "yoke" (Bool True) (remove ["claimed"] config)) (get saved "remotes"))
+   $ put "locals" (arr (filter (/= str named) (items saved "locals")))
+   $ put "former_writers" (remove [named] (get saved "former_writers")) saved
+  saveRegistry registry
+
+followFormer :: Registry -> Text -> Value -> IO Value
+followFormer registry named config = do
+ client <- replicaClient registry named (remove ["claimed"] config)
+ selected <- registryLock registry (local registry named)
+ let service = registryService selected
+ place <- loadValue service environmentKey (Nothing :: Maybe EnvironmentRecord)
+ EnvironmentId mine <- maybe (failure (H.statusCode H.conflict409) "This machine has no environment yet") (pure . environmentId) place
+ (code,raw,_) <- clientRequest client "GET" ("/api/yoke/follow?source=" <> mine) Nothing
+ require (code == H.statusCode H.ok200) code "The former writer refused the follow request"
+ status <- decodedBody raw
+ former <- decodeValue (H.statusCode H.badGateway502) (get status "environment") :: IO EnvironmentId
+ Service.advanceCursor service former (toInteger (int (get status "rolled_at")))
+ theirs <- decodeValue (H.statusCode H.badGateway502) (get status "writer") :: IO (Maybe WriterClaim)
+ held <- loadValue service writerKey (Nothing :: Maybe WriterClaim)
+ if outranked held theirs then do
+  claim <- maybe (failure (H.statusCode H.badGateway502) "The former writer sent no claim") pure theirs
+  Service.rollBackTo service claim (toInteger (int (get status "after")))
+  dropReplicaClient registry named
+  stepDown registry named config
+  pure (obj [("location",str "Remote"),("stepped_down",Bool True)])
+ else do
+  landing <- Service.rolledAt service former
+  let resumeAt = max (toInteger (int (get status "after"))) landing
+  (_,page,_) <- Service.dispatch Telemetry.Direct service "GET" ("/api/yoke/history?after=" <> T.pack (show resumeAt)) Nothing
+  history <- decodedBody page
+  if null (items history "appends") then pure (obj [("location",str "Local"),("follower_after",get status "after")]) else do
+   shared <- Service.storedCursor service former
+   (sent,reply,_) <- clientRequest client "POST" "/api/yoke/follow" (Just (put "shared" (toJSON shared) history))
+   require (sent == H.statusCode H.ok200) sent "The former writer refused the new history"
+   answer <- decodedBody reply
+   pure (obj [("location",str "Local"),("follower_after",get answer "after")])
+
+standbyWatch :: Registry -> IO ()
+standbyWatch registry = do
+ let service = registryService registry
+ place <- loadValue service environmentKey (Nothing :: Maybe EnvironmentRecord)
+ held <- loadValue service writerKey (Nothing :: Maybe WriterClaim)
+ when (writerElsewhere (environmentId <$> place) held) $ do
+  contact <- readIORef (bridgeContact (registryBridge registry))
+  time <- seconds
+  when (contact /= Null && time - expiry contact > yokeStandbySeconds) $
+   void (Service.dispatch Telemetry.Direct service "POST" "/api/yoke/claim" (Just empty))
+
+settle :: Value -> Maybe Value -> Maybe Value
+settle note previous = Just (merge (remove ["claim_error","error"] (fromMaybe empty previous)) note)
 
 replicaRound :: Registry -> IO ()
 replicaRound registry = withMVar (registryReplicaGate registry) $ \_ -> do
@@ -254,14 +340,20 @@ replicaRound registry = withMVar (registryReplicaGate registry) $ \_ -> do
      pure (obj [("error",str (exceptionMessage problem)),("pulled_at",str pulledAt)
       ,("failures",num (if unreachable problem then succ failures else failures))])
    modifyMVar_ (registryYoke registry) (pure . M.insert named report)
-  forM_ [named | (named,config) <- pairs (get saved "former_writers"), not (boolean (get config "claimed"))] $ \named -> do
-   claimed <- try (claimTaken registry named)
-   note <- case claimed of
-    Right () -> pure (obj [("location",str "Local"),("claimed",Bool True)])
+  forM_ (pairs (get saved "former_writers")) $ \(named,config) -> do
+   outcome <- try $ if boolean (get config "claimed")
+    then followFormer registry named config
+    else claimTaken registry named >> pure (obj [("location",str "Local"),("claimed",Bool True)])
+   note <- case outcome of
+    Right result -> pure result
     Left (problem :: SomeException) -> do
      rethrowAsync problem
      pure (obj [("location",str "Local"),("claim_error",str (exceptionMessage problem))])
-   modifyMVar_ (registryYoke registry) (pure . M.insertWith (flip merge) named note)
+   modifyMVar_ (registryYoke registry) (pure . M.alter (settle note) named)
+  watched <- try (standbyWatch registry)
+  case watched of
+   Right () -> pure ()
+   Left (problem :: SomeException) -> rethrowAsync problem
 
 startReplicas :: Registry -> IO ()
 startReplicas registry = modifyMVar_ (registryReplicas registry) $ \running -> case running of
@@ -401,7 +493,8 @@ closeRegistry registry = do
  modifyMVar_ (registryReplicas registry) $ \task -> mapM_ cancel task >> pure Nothing
  clients <- readIORef (registryClients registry)
  pending <- readIORef (registryPairClients registry)
- mapM_ revokeClient (M.elems clients ++ M.elems pending)
+ replicas <- readMVar (registryReplicaClients registry)
+ mapM_ revokeClient (M.elems clients ++ M.elems pending ++ M.elems replicas)
  opened <- readIORef (registryLocals registry)
  mapM_ stopLocal opened
 

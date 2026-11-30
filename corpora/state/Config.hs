@@ -1,4 +1,6 @@
-module Config (boxKeyBytes, identityFileVersion, yokeFirstTerm, yokeHistoryLimit, yokeReplicaFolder, yokeReplicaTicks, yokeStart, yokeTakeoverRounds) where
+module Config
+ ( boxKeyBytes, identityFileVersion, yokeFirstTerm, yokeHistoryLimit, yokeReplicaFolder, yokeReplicaTicks
+ , yokeStandbySeconds, yokeStart, yokeTakeoverRounds ) where
 
 yokeHistoryLimit :: Int
 yokeHistoryLimit = 100
@@ -14,6 +16,9 @@ yokeReplicaTicks = 10
 
 yokeTakeoverRounds :: Num a => a
 yokeTakeoverRounds = 6
+
+yokeStandbySeconds :: Double
+yokeStandbySeconds = 30
 
 yokeReplicaFolder :: FilePath
 yokeReplicaFolder = "yoke"

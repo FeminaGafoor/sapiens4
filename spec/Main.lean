@@ -47,7 +47,8 @@ def browserJobs : List Job := [
   ("Catch up from another machine without repeating", User.catchUpWithoutRepeating),
   ("Hand the writer back and forth without echoes", User.handOverWriterWithoutEchoes),
   ("Keep a replica of a paired corpora through the relay", Founder.keepReplicaThroughRelay),
-  ("Take over a corpora when its writer goes away", Founder.takeOverWhenTheWriterGoesAway)]
+  ("Take over a corpora when its writer goes away", Founder.takeOverWhenTheWriterGoesAway),
+  ("Hand a corpora back and forth through the relay", Founder.handACorporaBackAndForth)]
 
 def desktopJobs : List Job := [
   ("Desktop messaging and reply persistence", User.sendAndReadOneDesktopReply),
