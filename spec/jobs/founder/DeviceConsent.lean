@@ -128,11 +128,11 @@ private def awaitReplica (device : Host) (identity : String) : IO Json :=
 
 def keepReplicaThroughRelay : IO Unit := withRelay fun relay admin =>
   IO.FS.withTempDir fun authorityDir => IO.FS.withTempDir fun deviceDir => do
-    let (owner, identity) ← withHost authorityDir fun authority => do
+    let (owner, identity) ← withCryptoHost authorityDir fun authority => do
       let owner ← authority.agent "Replicated"
       let identity ← IO.ofExcept <| stringField (← authority.api "GET" "/api/corpora") "id"
       let qr ← invitationFor authority relay admin
-      withHost deviceDir fun device => do
+      withCryptoHost deviceDir fun device => do
         let (pairing, pending) ← requestPairing authority device qr
         approvePairing authority device pairing (← IO.ofExcept <| pending.getObjVal? "peer")
         let enabled ← device.api "POST" ("/api/host/yoke/" ++ identity) (Json.mkObj [])
@@ -145,18 +145,18 @@ def keepReplicaThroughRelay : IO Unit := withRelay fun relay admin =>
 
 def takeOverWhenTheWriterGoesAway : IO Unit := withRelay fun relay admin =>
   IO.FS.withTempDir fun authorityDir => IO.FS.withTempDir fun deviceDir => do
-    let (owner, identity) ← withHost authorityDir fun authority => do
+    let (owner, identity) ← withCryptoHost authorityDir fun authority => do
       let owner ← authority.agent "Replicated"
       let identity ← IO.ofExcept <| stringField (← authority.api "GET" "/api/corpora") "id"
       let qr ← invitationFor authority relay admin
-      withHost deviceDir fun device => do
+      withCryptoHost deviceDir fun device => do
         let (pairing, pending) ← requestPairing authority device qr
         approvePairing authority device pairing (← IO.ofExcept <| pending.getObjVal? "peer")
         let enabled ← device.api "POST" ("/api/host/yoke/" ++ identity) (Json.mkObj [])
         IO.ofExcept <| fieldsMatch enabled (json% {corpora: $(identity), yoke: true})
         IO.ofExcept <| fieldsMatch (← awaitReplica device identity) (json% {skipped: 0})
       return (owner, identity)
-    withHost deviceDir fun device => do
+    withCryptoHost deviceDir fun device => do
       let requested ← device.api "POST" ("/api/host/yoke/" ++ identity ++ "/takeover") (Json.mkObj []) 202
       IO.ofExcept <| fieldsMatch requested (json% {corpora: $(identity), takeover: "requested"})
       let route := "/api/host/corpora/" ++ identity
@@ -199,11 +199,11 @@ private def locationOf (host : Host) (identity : String) : IO (Option String) :=
 
 def handACorporaBackAndForth : IO Unit := withRelay fun relay admin =>
   IO.FS.withTempDir fun authorityDir => IO.FS.withTempDir fun deviceDir => do
-    let (owner, identity) ← withHost authorityDir fun authority => do
+    let (owner, identity) ← withCryptoHost authorityDir fun authority => do
       let owner ← authority.agent "Replicated"
       let identity ← IO.ofExcept <| stringField (← authority.api "GET" "/api/corpora") "id"
       let qr ← invitationFor authority relay admin
-      withHost deviceDir fun device => do
+      withCryptoHost deviceDir fun device => do
         let (pairing, pending) ← requestPairing authority device qr
         approvePairing authority device pairing (← IO.ofExcept <| pending.getObjVal? "peer")
         let enabled ← device.api "POST" ("/api/host/yoke/" ++ identity) (Json.mkObj [])
@@ -211,7 +211,7 @@ def handACorporaBackAndForth : IO Unit := withRelay fun relay admin =>
         IO.ofExcept <| fieldsMatch (← awaitReplica device identity) (json% {skipped: 0})
       return (owner, identity)
     let route := "/api/host/corpora/" ++ identity
-    let (devicePlace, planner) ← withHost deviceDir fun device => do
+    let (devicePlace, planner) ← withCryptoHost deviceDir fun device => do
       let requested ← device.api "POST" ("/api/host/yoke/" ++ identity ++ "/takeover") (Json.mkObj []) 202
       IO.ofExcept <| fieldsMatch requested (json% {takeover: "requested"})
       let claim ← untilSome "the takeover claim" (writerOf device route) (timeoutMs := 90000)
@@ -219,9 +219,9 @@ def handACorporaBackAndForth : IO Unit := withRelay fun relay admin =>
       IO.ofExcept <| fieldsMatch claim (json% {environment: $(place), term: 1})
       let added ← device.api "POST" (route ++ "/api/agents") (json% {name: "Planner", role: "Research"}) 201
       return (place, ← IO.ofExcept <| stringField added "id")
-    let closer ← withHost authorityDir fun authority => do
+    let closer ← withCryptoHost authorityDir fun authority => do
       let authorityPlace ← placeOf authority ""
-      withHost deviceDir fun device => do
+      withCryptoHost deviceDir fun device => do
         let followed ← untilSome "the old writer to follow the new one" (timeoutMs := 90000) do
           let some claim ← writerOf authority "" | return none
           if (claim.getObjVal? "environment").toOption != some devicePlace then return none
@@ -236,7 +236,7 @@ def handACorporaBackAndForth : IO Unit := withRelay fun relay admin =>
         return if (claim.getObjVal? "environment").toOption == some authorityPlace then some claim else none
       IO.ofExcept <| fieldsMatch reclaimed (json% {term: 2})
       let closer ← authority.agent "Closer"
-      withHost deviceDir fun device => do
+      withCryptoHost deviceDir fun device => do
         let stepped ← untilSome "the new writer to step down" (timeoutMs := 90000) do
           let place ← locationOf device identity
           return if place == some "Remote" then place else none

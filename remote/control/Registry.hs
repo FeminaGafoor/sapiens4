@@ -156,7 +156,7 @@ cachedClient registry saved identity = do
   Just value -> pure value
   Nothing -> do
    reporter <- readIORef (serviceTelemetry (registryService registry))
-   value <- newClient (get (get saved "remotes") identity) >>= \client -> pure client {clientTelemetry=reporter}
+   value <- newClient (bridgeCrypto (registryBridge registry)) (get (get saved "remotes") identity) >>= \client -> pure client {clientTelemetry=reporter}
    modifyIORef' (registryClients registry) (M.insert identity value)
    pure value
 
@@ -181,7 +181,7 @@ replicaClient :: Registry -> Text -> Value -> IO Client
 replicaClient registry identity config = modifyMVar (registryReplicaClients registry) $ \cache -> case M.lookup identity cache of
  Just value -> pure (cache,value)
  Nothing -> do
-  value <- newClient config
+  value <- newClient (bridgeCrypto (registryBridge registry)) config
   pure (M.insert identity value cache,value)
 
 closeWhenIdle :: Client -> IO ()
