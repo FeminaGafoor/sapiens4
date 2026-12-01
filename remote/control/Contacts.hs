@@ -281,7 +281,12 @@ messagesView contacts room = do
  pure (obj [("messages",arr messages)])
 
 handleFrame :: Contacts -> Text -> Value -> IO ()
-handleFrame contacts room frame = withMVar (contactsGuard contacts) $ \_ -> do
+handleFrame contacts room frame = do
+ withMVar (contactsGuard contacts) $ \_ -> storeFrame contacts room frame
+ notifyChange (bridgeService (contactsBridge contacts))
+
+storeFrame :: Contacts -> Text -> Value -> IO ()
+storeFrame contacts room frame = do
  contact <- findContact contacts room
  side <- maybe (failure (H.statusCode H.conflict409) unknownContact) pure (sideOf contact)
  let peer = fallback (get contact "peer") (get frame "sender")

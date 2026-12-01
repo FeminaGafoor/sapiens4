@@ -91,6 +91,12 @@ data Action
   | Submit Event Action
   | Link Event Action
   | OpenLink String
+  | LoadContacts
+  | SelectContact String
+  | AcceptContact String
+  | DeclineContact String
+  | DirectDraft String
+  | SendDirect
 
 data Success = Refresh | CloseAndRefresh String | SavedPrompt String
 

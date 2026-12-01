@@ -40,6 +40,7 @@ decodePreview memo value = case toString (D.get "content" value) of
 type Request = { epoch :: Int, sequence :: Int, key :: String, revision :: String, path :: String }
 
 data DialogKind = AppMenu | WorkspaceSettings | Models | AIProviders | Computer | AgentSettings | GroupSettings | Attach | Reference X.AttachmentKind | DecisionPrompts | GroupTask | CreateCorpora | EditCorpora | ConnectRemote | HostPairing | RelayList | RelayAdd | RelaySwitch | RelayTerms | Installation | Notice
+  | InviteContact | JoinContact
 
 derive instance eqDialogKind :: Eq DialogKind
 
@@ -145,6 +146,7 @@ type InterfaceState r =
   , dialog :: Maybe Dialog, dialogStack :: Array Dialog, theme :: String
   , appUpdate :: AppUpdate
   , toast :: String, feedback :: String, address :: String, addressOpen :: Boolean
+  , contacts :: Array X.Contact, contact :: String, directMessages :: Array X.DirectMessage, directDraft :: String
   | r )
 
 type ContentState r =
@@ -180,6 +182,7 @@ initial env =
   , records:[], active:"", connection:Offline, localAvailable:false, showArchived:false
   , telemetryEnabled:false,browserTelemetryEnabled:false,telemetryInterval:0.0,telemetryError:""
   , appUpdate:UpdateHidden
+  , contacts:[], contact:"", directMessages:[], directDraft:""
   , toast:"", feedback:"", theme:if env.dark then "dark" else "light", installRequired:false
   , dialogStack:[], preview:NotAsked, address:"", addressOpen:false, scrollPosition:Nothing, restoringScroll:false, preferencesSaved:""
   }
@@ -204,6 +207,12 @@ activeRecord m = fromMaybe (X.corpora D.empty) $ A.find ((_ == m.active) <<< _.k
 
 remote :: Model -> Boolean
 remote m = O.member "remote" m.env.body
+
+people :: Model -> Boolean
+people m = m.scope == N.People && not (remote m)
+
+selectedContact :: Model -> Maybe X.Contact
+selectedContact m = A.find ((_ == m.contact) <<< _.id) m.contacts
 
 draft :: Model -> String
 draft m = fromMaybe "" $ O.lookup m.selected m.drafts
