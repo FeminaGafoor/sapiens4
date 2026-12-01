@@ -57,7 +57,6 @@ data Registry = Registry
  , registryReplicas :: MVar (Maybe (Async ()))
  , registryYoke :: MVar (M.Map Text Value)
  , registryReplicaGate :: MVar ()
- , registryReplicaClients :: MVar (M.Map Text Client)
  }
 
 localAvailable :: Bool
@@ -74,7 +73,7 @@ newRegistry service bridge openChild = do
  registry <- Registry service bridge openChild <$> newMVar () <*> newIORef saved
    <*> newIORef M.empty <*> newIORef M.empty
    <*> newIORef M.empty <*> newIORef M.empty <*> newIORef False <*> newMVar Nothing
-   <*> newMVar Nothing <*> newMVar M.empty <*> newMVar () <*> newMVar M.empty
+   <*> newMVar Nothing <*> newMVar M.empty <*> newMVar ()
  recoverRelays registry
  pure registry
 
@@ -150,13 +149,17 @@ registryRoute registry identity method path input = do
    pure result
 
 cachedClient :: Registry -> Value -> Text -> IO Client
-cachedClient registry saved identity = do
+cachedClient registry saved identity = sharedClient registry identity (get (get saved "remotes") identity)
+
+sharedClient :: Registry -> Text -> Value -> IO Client
+sharedClient registry identity config = do
  cache <- readIORef (registryClients registry)
  case M.lookup identity cache of
   Just value -> pure value
   Nothing -> do
    reporter <- readIORef (serviceTelemetry (registryService registry))
-   value <- newClient (bridgeCrypto (registryBridge registry)) (get (get saved "remotes") identity) >>= \client -> pure client {clientTelemetry=reporter}
+   made <- newClient (bridgeCrypto (registryBridge registry)) config
+   let value = made {clientTelemetry=reporter}
    modifyIORef' (registryClients registry) (M.insert identity value)
    pure value
 
@@ -177,25 +180,19 @@ replicaFolder registry identity = do
  require (isJust (UUID.fromText identity)) (H.statusCode H.badRequest400) "Invalid corpora ID"
  pure (serviceRoot (registryService registry) </> yokeReplicaFolder </> T.unpack identity)
 
-replicaClient :: Registry -> Text -> Value -> IO Client
-replicaClient registry identity config = modifyMVar (registryReplicaClients registry) $ \cache -> case M.lookup identity cache of
- Just value -> pure (cache,value)
- Nothing -> do
-  value <- newClient (bridgeCrypto (registryBridge registry)) config
-  pure (M.insert identity value cache,value)
-
 closeWhenIdle :: Client -> IO ()
 closeWhenIdle client = void (forkIO (withMVar (clientGuard client) (const (closeClient client))))
 
-dropReplicaClient :: Registry -> Text -> IO ()
-dropReplicaClient registry identity = do
- stale <- modifyMVar (registryReplicaClients registry) (\cache -> pure (M.delete identity cache,M.lookup identity cache))
+dropClient :: Registry -> Text -> IO ()
+dropClient registry identity = do
+ stale <- atomicModifyIORef' (registryClients registry) (\cache -> (M.delete identity cache,M.lookup identity cache))
  mapM_ closeWhenIdle stale
 
 pullRemote :: Registry -> Text -> IO CatchUp
 pullRemote registry identity = do
- saved <- readIORef (registrySaved registry)
- client <- replicaClient registry identity (get (get saved "remotes") identity)
+ client <- registryLock registry $ do
+  saved <- readIORef (registrySaved registry)
+  cachedClient registry saved identity
  folder <- replicaFolder registry identity
  let fetchPath (Route route) = do
       (code,body,_) <- clientRequest client "GET" route Nothing
@@ -234,9 +231,7 @@ takeOverReplica registry named = do
   saved <- readIORef (registrySaved registry)
   let remotes = get saved "remotes"
       formers = fallback (get saved "former_writers") empty
-  stale <- atomicModifyIORef' (registryClients registry) (\cache -> (M.delete named cache, M.lookup named cache))
-  mapM_ closeWhenIdle stale
-  dropReplicaClient registry named
+  dropClient registry named
   createDirectoryIfMissing True (takeDirectory target)
   renameDirectory folder target
   writeIORef (registrySaved registry)
@@ -277,7 +272,7 @@ stepDown registry named config = do
 
 followFormer :: Registry -> Text -> Value -> IO Value
 followFormer registry named config = do
- client <- replicaClient registry named (remove ["claimed"] config)
+ client <- registryLock registry (sharedClient registry named (remove ["claimed"] config))
  selected <- registryLock registry (local registry named)
  let service = registryService selected
  place <- loadValue service environmentKey (Nothing :: Maybe EnvironmentRecord)
@@ -292,7 +287,7 @@ followFormer registry named config = do
  if outranked held theirs then do
   claim <- maybe (failure (H.statusCode H.badGateway502) "The former writer sent no claim") pure theirs
   Service.rollBackTo service claim (toInteger (int (get status "after")))
-  dropReplicaClient registry named
+  dropClient registry named
   stepDown registry named config
   pure (obj [("location",str "Remote"),("stepped_down",Bool True)])
  else do
@@ -493,8 +488,7 @@ closeRegistry registry = do
  modifyMVar_ (registryReplicas registry) $ \task -> mapM_ cancel task >> pure Nothing
  clients <- readIORef (registryClients registry)
  pending <- readIORef (registryPairClients registry)
- replicas <- readMVar (registryReplicaClients registry)
- mapM_ revokeClient (M.elems clients ++ M.elems pending ++ M.elems replicas)
+ mapM_ revokeClient (M.elems clients ++ M.elems pending)
  opened <- readIORef (registryLocals registry)
  mapM_ stopLocal opened
 
