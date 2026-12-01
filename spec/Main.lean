@@ -45,7 +45,7 @@ def browserJobs : List Job := [
   ("Keep one environment across restart", User.keepOneEnvironmentAcrossRestart),
   ("Share history without device keys", User.shareHistoryWithoutDeviceKeys),
   ("Catch up from another machine without repeating", User.catchUpWithoutRepeating),
-  ("Invite a contact and accept with the same code", Founder.inviteAContactAndAccept)]
+  ("Invite a contact, confirm the code and exchange messages", Founder.inviteAContactAndExchangeMessages)]
 
 def desktopJobs : List Job := [
   ("Desktop messaging and reply persistence", User.sendAndReadOneDesktopReply),

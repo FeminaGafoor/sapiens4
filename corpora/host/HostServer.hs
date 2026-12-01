@@ -286,6 +286,8 @@ httpApplication service bridge contacts registry onboarding port req respond =
    ("POST",["","api","host","contacts","join"]) -> jsonResponse 202 <$> joinContact contacts data_
    ("POST",["","api","host","contacts",ident,"accept"]) -> jsonResponse 200 <$> acceptContact contacts ident
    ("POST",["","api","host","contacts",ident,"decline"]) -> jsonResponse 200 <$> declineContact contacts ident
+   ("GET",["","api","host","contacts",ident,"messages"]) -> jsonResponse 200 <$> messagesView contacts ident
+   ("POST",["","api","host","contacts",ident,"messages"]) -> jsonResponse 201 <$> sendText contacts ident data_
    (m,["","api","host","pair",ident]) | m `elem` ["GET","POST"] -> jsonResponse 200 <$> pairing r ident write
    (_,"":"api":"host":"corpora":ident:rest) -> do
     (code,raw,mime) <- registryRoute r ident method ("/"<>T.intercalate "/" rest<>TE.decodeUtf8 (rawQueryString req)) body

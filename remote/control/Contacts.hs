@@ -1,6 +1,7 @@
 module Contacts
  ( Contacts, ContactState(..), Side(..)
- , acceptContact, closeContacts, contactsView, declineContact, inviteContact, joinContact, newContacts, startContacts ) where
+ , acceptContact, closeContacts, contactsView, declineContact, inviteContact, joinContact, messagesView, newContacts, sendText
+ , startContacts ) where
 
 import Types
 import Crypto
@@ -8,7 +9,7 @@ import BrowserCrypto
 import Bridge (Bridge(..), deleteRoom, expiry, hostKeys, rethrowAsync)
 import Client (validateInvitation)
 import qualified Clock
-import Config (contactMessageSeconds, contactNameLimit, contactRetryTicks, contactWelcomeLimit)
+import Config (contactMessageSeconds, contactNameLimit, contactRetryTicks, contactTextLimit, contactWelcomeLimit)
 import HostKeys (HostKeys(..))
 import Registry (Registry(..), registryLock, selectedConnection)
 import Setup (connectionFormat, validateConnection)
@@ -19,7 +20,7 @@ import Control.Concurrent.Async
 import Control.Exception
 import Control.Monad
 import Data.Aeson hiding (pairs)
-import Data.Char (isPrint)
+import Data.Char (isPrint, isSpace)
 import Data.IORef
 import Data.Maybe (isJust)
 import qualified Data.Map.Strict as M
@@ -29,6 +30,9 @@ import qualified Network.HTTP.Types as H
 
 contactsKey :: Text
 contactsKey = "local/contacts"
+
+messagesKey :: Text -> Text
+messagesKey room = "local/dm/" <> room
 
 unknownContact :: Text
 unknownContact = "Unknown contact"
@@ -49,12 +53,20 @@ instance Wire Side where
   Inviter -> "inviter"
   Guest -> "guest"
 
-data ContactKind = ContactRequest | ContactAccepted deriving (Eq, Show, Enum, Bounded)
+data ContactKind = ContactRequest | ContactAccepted | ContactMessage deriving (Eq, Show, Enum, Bounded)
 
 instance Wire ContactKind where
  wireName kind = case kind of
   ContactRequest -> "contact"
   ContactAccepted -> "accepted"
+  ContactMessage -> "message"
+
+data Author = Mine | Theirs deriving (Eq, Show, Enum, Bounded)
+
+instance Wire Author where
+ wireName author = case author of
+  Mine -> "me"
+  Theirs -> "them"
 
 readWire :: (Wire a, Enum a, Bounded a) => Text -> Maybe a
 readWire value = lookup value [(wireName item, item) | item <- [minBound .. maxBound]]
@@ -79,6 +91,9 @@ outbound Guest = PhoneToDesktop
 cleaned :: Int -> Text -> Text
 cleaned limit = T.take limit . T.strip . T.filter isPrint
 
+cleanedText :: Text -> Text
+cleanedText = T.take contactTextLimit . T.strip . T.filter (\c -> isPrint c || isSpace c)
+
 proposal :: Double -> Bool -> Value -> Value -> Value -> Validation Value
 proposal time proof contact peer message = do
  let expected = kindOf message == Just ContactRequest && stateOf contact == Just Invited
@@ -95,6 +110,14 @@ acceptance contact message = do
  let expected = kindOf message == Just ContactAccepted && stateOf contact == Just Waiting
  check expected (H.statusCode H.badRequest400) "Unexpected contact reply"
  pure (merge contact (obj [("name",str (cleaned contactNameLimit (at message "name"))),("state",str (wireName Accepted))]))
+
+incoming :: Value -> Value -> Validation Value
+incoming contact message = do
+ let text = cleanedText (at message "text")
+     ident = at message "message_id"
+ check (stateOf contact == Just Accepted) (H.statusCode H.conflict409) "Message before the contact was accepted"
+ check (not (T.null text) && not (T.null ident)) (H.statusCode H.badRequest400) "Empty message"
+ pure (obj [("id",str ident),("author",str (wireName Theirs)),("text",str text),("sent_at",get message "sent_at")])
 
 publicView :: Value -> Text -> Value
 publicView contact code = obj (
@@ -120,6 +143,15 @@ storeContact contacts room entry = do
 findContact :: Contacts -> Text -> IO Value
 findContact contacts room =
  savedContacts contacts >>= maybe (failure (H.statusCode H.notFound404) unknownContact) pure . M.lookup room
+
+savedMessages :: Contacts -> Text -> IO [Value]
+savedMessages contacts room = loadValue (bridgeService (contactsBridge contacts)) (messagesKey room) []
+
+appendMessage :: Contacts -> Text -> Value -> IO ()
+appendMessage contacts room entry = do
+ saved <- savedMessages contacts room
+ let known = any (\item -> get item "id" == get entry "id") saved
+ unless known (saveValue (bridgeService (contactsBridge contacts)) (messagesKey room) (saved ++ [entry]))
 
 validName :: Text -> IO Text
 validName raw = do
@@ -221,9 +253,32 @@ declineContact :: Contacts -> Text -> IO Value
 declineContact contacts room = do
  contact <- findContact contacts room
  when (sideOf contact == Just Inviter) (void (deleteRoom contact))
- withMVar (contactsGuard contacts) (const (storeContact contacts room Nothing))
+ withMVar (contactsGuard contacts) $ \_ -> do
+  storeContact contacts room Nothing
+  saveValue (bridgeService (contactsBridge contacts)) (messagesKey room) ([] :: [Value])
  stopListening contacts room
  pure (obj [("id",str room),("removed",Bool True)])
+
+sendText :: Contacts -> Text -> Value -> IO Value
+sendText contacts room input = do
+ contact <- findContact contacts room
+ require (stateOf contact == Just Accepted) (H.statusCode H.conflict409) "Accept the contact before sending messages"
+ let text = cleanedText (at input "text")
+ require (not (T.null text)) (H.statusCode H.badRequest400) "Write a message first"
+ ident <- newId
+ sentAt <- seconds
+ frame <- sealFor contacts contact (obj
+  [("kind",str (wireName ContactMessage)),("message_id",str ident),("text",str text),("sent_at",toJSON sentAt)])
+ deliver contact frame
+ let entry = obj [("id",str ident),("author",str (wireName Mine)),("text",str text),("sent_at",toJSON sentAt)]
+ withMVar (contactsGuard contacts) (const (appendMessage contacts room entry))
+ pure entry
+
+messagesView :: Contacts -> Text -> IO Value
+messagesView contacts room = do
+ void (findContact contacts room)
+ messages <- savedMessages contacts room
+ pure (obj [("messages",arr messages)])
 
 handleFrame :: Contacts -> Text -> Value -> IO ()
 handleFrame contacts room frame = withMVar (contactsGuard contacts) $ \_ -> do
@@ -232,12 +287,15 @@ handleFrame contacts room frame = withMVar (contactsGuard contacts) $ \_ -> do
  let peer = fallback (get contact "peer") (get frame "sender")
  message <- unpack (bridgeCrypto (contactsBridge contacts)) (get contact "private") peer room (inbound side) frame
  time <- seconds
- updated <- case side of
-  Inviter -> do
-   proof <- constantEqual (at message "secret") (at contact "secret")
-   validated (proposal time proof contact peer message)
-  Guest -> validated (acceptance contact message)
- storeContact contacts room (Just updated)
+ case kindOf message of
+  Just ContactMessage -> validated (incoming contact message) >>= appendMessage contacts room
+  _ -> do
+   updated <- case side of
+    Inviter -> do
+     proof <- constantEqual (at message "secret") (at contact "secret")
+     validated (proposal time proof contact peer message)
+    Guest -> validated (acceptance contact message)
+   storeContact contacts room (Just updated)
 
 receiveFrames :: Contacts -> Text -> SocketClient -> IO ()
 receiveFrames contacts room client = forever $ do
