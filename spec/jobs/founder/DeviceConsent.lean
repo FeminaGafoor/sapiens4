@@ -119,6 +119,28 @@ def keepOneHostKeyAcrossPairings : IO Unit := withRelay fun relay admin =>
       let restarted ← IO.ofExcept <| stringField (← invitationFor host relay admin) "desktop"
       IO.ofExcept <| requireThat "restart made a new host key" (restarted == original)
 
+private def contactInState (host : Host) (state : String) : IO (Option Json) := do
+  let contacts ← IO.ofExcept <| (← host.api "GET" "/api/host/contacts").getObjValAs? (Array Json) "contacts"
+  return contacts.find? (fun item => (stringField item "state").toOption == some state)
+
+def inviteAContactAndAccept : IO Unit := withRelay fun relay admin =>
+  IO.FS.withTempDir fun inviterDir => IO.FS.withTempDir fun guestDir =>
+    withCryptoHost inviterDir fun inviter => withCryptoHost guestDir fun guest => do
+      let invited ← inviter.api "POST" "/api/host/contacts/invite" (json% {relay: $(relay), token: $(admin), name: "Fem"}) 201
+      let invitation ← IO.ofExcept <| invited.getObjVal? "invitation"
+      let welcome := "hi Fem, it's Sam"
+      let joined ← guest.api "POST" "/api/host/contacts/join" (json% {invitation: $(invitation), name: "Sam", welcome: $(welcome)}) 202
+      let pending ← untilSome "the contact request on the inviter" (contactInState inviter "pending")
+      IO.ofExcept do
+        fieldsMatch pending (json% {name: "Sam", welcome: $(welcome), side: "inviter"})
+        fieldsMatch joined (json% {state: "waiting", side: "guest", code: $(← pending.getObjVal? "code")})
+        requireThat "the invitation exposed relay administration" (!invitation.compress.contains admin)
+      let contact ← IO.ofExcept <| stringField pending "id"
+      let accepted ← inviter.api "POST" ("/api/host/contacts/" ++ contact ++ "/accept") (json% {})
+      IO.ofExcept <| fieldsMatch accepted (json% {state: "accepted", name: "Sam"})
+      let confirmed ← untilSome "the acceptance on the guest" (contactInState guest "accepted")
+      IO.ofExcept <| fieldsMatch confirmed (json% {name: "Fem", id: $(contact)})
+
 private structure Mailbox where
   relay : String
   path : String
