@@ -14,7 +14,8 @@ import qualified Clock
 import Config (yokeReplicaFolder, yokeReplicaTicks, yokeStandbySeconds, yokeTakeoverRounds)
 import Environment (EnvironmentId(..), EnvironmentRecord(..))
 import Population (environmentKey)
-import Yoke (WriterClaim, outranked, writerElsewhere, writerKey)
+import Yoke
+ ( Forwarded(..), Outbox, WriterClaim, forwardedKey, outranked, pendingEdits, stillPending, writerElsewhere, writerKey )
 import YokeReplay (Route(..), pullReplica)
 import YokeWire (CatchUp)
 import Control.Concurrent
@@ -25,11 +26,13 @@ import Control.Monad
 import Data.Aeson hiding (pairs)
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef
-import Data.List (find, nub)
+import Data.List (nub)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Maybe
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUID
 import System.Directory
@@ -216,9 +219,9 @@ replicaStep config status
  | boolean (get config "takeover") || int (get status "failures") >= yokeTakeoverRounds = TakeOverReplica
  | otherwise = PullReplica
 
-unreachable :: SomeException -> Bool
-unreachable problem = case fromException problem of
- Just (APIError code _) -> code == H.statusCode H.serviceUnavailable503
+writerSilent :: SomeException -> Bool
+writerSilent problem = case fromException problem of
+ Just (APIError code _) -> code == H.statusCode H.gatewayTimeout504
  Nothing -> False
 
 takeOverReplica :: Registry -> Text -> IO Value
@@ -270,6 +273,35 @@ stepDown registry named config = do
    $ put "former_writers" (remove [named] (get saved "former_writers")) saved
   saveRegistry registry
 
+runForwarded :: Service -> Forwarded -> IO ()
+runForwarded service edit = do
+ input <- either (failure (H.statusCode H.badGateway502) . T.pack) pure
+  (eitherDecode (BL.fromStrict (TE.encodeUtf8 (forwardedBody edit))))
+ let asked = obj
+      [("op",str "api"),("method",str (forwardedMethod edit)),("path",str (forwardedTarget edit)),("data",input)]
+ RemoteRequest method target body <- validated (remoteRequest asked)
+ void (Service.dispatch Telemetry.Remote service method target body)
+
+applyForwarded :: Service -> S.Set Text -> (Text, Forwarded) -> IO (S.Set Text)
+applyForwarded service done (ident,edit) = do
+ outcome <- try (runForwarded service edit) :: IO (Either APIError ())
+ either (const (pure ())) pure outcome
+ let finished = S.insert ident done
+ saveValue service forwardedKey finished
+ pure finished
+
+forwardEdits :: Client -> Service -> IO ()
+forwardEdits client service = do
+ (code,raw,_) <- clientRequest client "GET" "/api/yoke/outbox" Nothing
+ require (code == H.statusCode H.ok200) code "The former writer refused the outbox request"
+ queued <- decodedBody raw >>= decodeValue (H.statusCode H.badGateway502) :: IO Outbox
+ done <- loadValue service forwardedKey (S.empty :: S.Set Text)
+ finished <- foldM (applyForwarded service) done (pendingEdits done queued)
+ unless (M.null queued) $ do
+  (acked,_,_) <- clientRequest client "POST" "/api/yoke/outbox/ack" (Just (obj [("ids",toJSON (M.keys queued))]))
+  require (acked == H.statusCode H.ok200) acked "The former writer refused the acknowledgement"
+ saveValue service forwardedKey (stillPending queued finished)
+
 followFormer :: Registry -> Text -> Value -> IO Value
 followFormer registry named config = do
  client <- registryLock registry (sharedClient registry named (remove ["claimed"] config))
@@ -291,6 +323,7 @@ followFormer registry named config = do
   stepDown registry named config
   pure (obj [("location",str "Remote"),("stepped_down",Bool True)])
  else do
+  forwardEdits client service
   landing <- Service.rolledAt service former
   let resumeAt = max (toInteger (int (get status "after"))) landing
   (_,page,_) <- Service.dispatch Telemetry.Direct service "GET" ("/api/yoke/history?after=" <> T.pack (show resumeAt)) Nothing
@@ -333,7 +366,7 @@ replicaRound registry = withMVar (registryReplicaGate registry) $ \_ -> do
      rethrowAsync problem
      let failures = int (get previous "failures")
      pure (obj [("error",str (exceptionMessage problem)),("pulled_at",str pulledAt)
-      ,("failures",num (if unreachable problem then succ failures else failures))])
+      ,("failures",num (if writerSilent problem then succ failures else failures))])
    modifyMVar_ (registryYoke registry) (pure . M.insert named report)
   forM_ (pairs (get saved "former_writers")) $ \(named,config) -> do
    outcome <- try $ if boolean (get config "claimed")

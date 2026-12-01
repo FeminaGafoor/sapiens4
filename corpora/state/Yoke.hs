@@ -1,12 +1,15 @@
 module Yoke
- ( ReplayStep(..), Refusal(..), WriterClaim(..)
- , acceptFollow, claimNext, cursorKey, echoOf, environmentKey, followable, freshAppends, mayWrite, needsRollback, outranked, planApply, planPage
- , planRollback, readAfter, replayStep, rolledAtKey, rolledTermKey, shareable, writerElsewhere, writerKey ) where
+ ( Forwarded(..), Outbox, ReplayStep(..), Refusal(..), WriterClaim(..)
+ , acceptFollow, claimNext, cursorKey, echoOf, environmentKey, followable, freshAppends, forwardedKey, mayWrite
+ , needsRollback, outboxKey, outranked
+ , pendingEdits, planApply, planPage, planRollback, readAfter, replayStep, rolledAtKey, rolledTermKey, shareable
+ , stillPending, withoutEdits, writerElsewhere, writerKey ) where
 
 import qualified Append4.Key as Key
 import qualified Append4.KV as K
 import Data.Aeson (FromJSON(..), ToJSON(..), object, withObject, (.:), (.=))
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -65,6 +68,31 @@ writerCell key = key == writerKey || T.isPrefixOf (writerKey <> "/") key
 
 environmentKey :: Text
 environmentKey = devicePrefix <> "environment"
+
+outboxKey :: Text
+outboxKey = devicePrefix <> "outbox"
+
+forwardedKey :: Text
+forwardedKey = devicePrefix <> "forwarded"
+
+data Forwarded = Forwarded { forwardedMethod :: Text, forwardedTarget :: Text, forwardedBody :: Text } deriving (Eq, Show)
+
+instance ToJSON Forwarded where
+ toJSON edit = object ["method" .= forwardedMethod edit, "target" .= forwardedTarget edit, "body" .= forwardedBody edit]
+
+instance FromJSON Forwarded where
+ parseJSON = withObject "Forwarded edit" (\o -> Forwarded <$> o .: "method" <*> o .: "target" <*> o .: "body")
+
+type Outbox = M.Map Text Forwarded
+
+pendingEdits :: S.Set Text -> Outbox -> [(Text, Forwarded)]
+pendingEdits done queued = M.toAscList (M.withoutKeys queued done)
+
+withoutEdits :: [Text] -> Outbox -> Outbox
+withoutEdits acknowledged queued = M.withoutKeys queued (S.fromList acknowledged)
+
+stillPending :: Outbox -> S.Set Text -> S.Set Text
+stillPending queued done = S.intersection done (M.keysSet queued)
 
 peerKey :: Text -> EnvironmentId -> Text
 peerKey suffix (EnvironmentId peer) = devicePrefix <> yokePrefix <> peer <> suffix

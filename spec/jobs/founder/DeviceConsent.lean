@@ -192,6 +192,10 @@ private def hasSapi (host : Host) (route : String) (sapi : String) : IO Bool := 
   let agents ← IO.ofExcept <| (← host.api "GET" (route ++ "/api/state")).getObjVal? "agents"
   return (uniqueRecord agents "id" (toJson sapi)).toOption.isSome
 
+private def hasNamedSapi (host : Host) (route : String) (name : String) : IO Bool := do
+  let agents ← IO.ofExcept <| (← host.api "GET" (route ++ "/api/state")).getObjVal? "agents"
+  return (uniqueRecord agents "name" (toJson name)).toOption.isSome
+
 private def locationOf (host : Host) (identity : String) : IO (Option String) := do
   let records ← IO.ofExcept <| (← host.api "GET" "/api/host").getObjValAs? (Array Json) "corpora"
   let some record := records.find? (fun item => (item.getObjVal? "id").toOption == some (toJson identity)) | return none
@@ -226,10 +230,13 @@ def handACorporaBackAndForth : IO Unit := withRelay fun relay admin =>
           let some claim ← writerOf authority "" | return none
           if (claim.getObjVal? "environment").toOption != some devicePlace then return none
           return if (← hasSapi authority "" planner) then some claim else none
-        let refused ← authority.api "POST" "/api/agents" (json% {name: "Blocked", role: "Research"}) 409
+        let forwarded ← authority.api "POST" "/api/agents" (json% {name: "Forwarded", role: "Research"}) 202
         IO.ofExcept do
           fieldsMatch followed (json% {term: 1})
-          requireThat "the follower did not explain the refusal" ((refused.compress.splitOn "writer").length > 1)
+          fieldsMatch forwarded (json% {forwarded: true})
+        let mirrored ← untilSome "the follower's edit back on the follower" (timeoutMs := 90000) do
+          return if (← hasNamedSapi authority "" "Forwarded") && (← hasNamedSapi device route "Forwarded") then some true else none
+        IO.ofExcept <| requireThat "the forwarded edit is missing on one machine" mirrored
         IO.ofExcept <| requireThat "the new writer lost its link" ((← locationOf device identity) == some "Local")
       let reclaimed ← untilSome "the old writer to take back over" (timeoutMs := 120000) do
         let some claim ← writerOf authority "" | return none
@@ -248,6 +255,7 @@ def handACorporaBackAndForth : IO Unit := withRelay fun relay admin =>
     withHost (deviceDir / "yoke" / identity) fun replica => do
       for sapi in [owner, planner, closer] do
         IO.ofExcept <| requireThat s!"the replica missed {sapi}" (← hasSapi replica "" sapi)
+      IO.ofExcept <| requireThat "the replica missed the forwarded edit" (← hasNamedSapi replica "" "Forwarded")
 
 private structure Mailbox where
   relay : String

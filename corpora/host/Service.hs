@@ -16,9 +16,11 @@ import qualified Data.ByteString.Lazy as BL
 import Data.IORef
 import qualified Data.Map.Strict as M
 import qualified Data.Set as Set
+import Data.Char (isDigit)
 import Data.Maybe
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUID
 import System.Directory
@@ -36,8 +38,9 @@ import qualified AppStorage as A
 import qualified Append4.KV as K
 import Environment (EnvironmentId(..), EnvironmentRecord(..))
 import Yoke
- ( ReplayStep(..), Refusal(..), WriterClaim(..), acceptFollow, claimNext, cursorKey, freshAppends, needsRollback, planPage
- , planRollback, readAfter, replayStep, rolledAtKey, rolledTermKey, shareable, writerKey )
+ ( Forwarded(..), Outbox, ReplayStep(..), Refusal(..), WriterClaim(..), acceptFollow, claimNext, cursorKey, freshAppends
+ , needsRollback, outboxKey, planPage, planRollback, readAfter, replayStep, rolledAtKey, rolledTermKey, shareable
+ , withoutEdits, writerKey )
 import Config (yokeHistoryLimit, yokeStart)
 import Data.Aeson.Types (parseEither)
 import qualified Network.HTTP.Types as H
@@ -305,6 +308,28 @@ yokeFollow s d = do
  latest <- storedCursor s source
  pure (obj [("after",toJSON latest)])
 
+queuedEdits :: Service -> IO Outbox
+queuedEdits s = loadValue s outboxKey M.empty
+
+bodyText :: Value -> Text
+bodyText = TE.decodeUtf8 . BL.toStrict . encode
+
+forwardEdit :: Service -> Forwarded -> IO Value
+forwardEdit s edit = do
+ stamp <- T.filter isDigit <$> now
+ suffix <- newId
+ let ident = stamp <> "-" <> suffix
+ queued <- queuedEdits s
+ saveValue s outboxKey (M.insert ident edit queued)
+ pure (obj [("forwarded",Bool True),("id",str ident)])
+
+acknowledgeEdits :: Service -> Value -> IO Value
+acknowledgeEdits s d = do
+ (acknowledged :: [Text]) <- field (H.statusCode H.badRequest400) d "ids"
+ queued <- queuedEdits s
+ saveValue s outboxKey (withoutEdits acknowledged queued)
+ pure (obj [("acknowledged",toJSON acknowledged)])
+
 dispatch :: Telemetry.RequestTransport -> Service -> Text -> Text -> Maybe Value -> IO (Int,BL.ByteString,Text)
 dispatch _ s "POST" "/api/yoke/follow" body = withMVar (serviceGuard s) $ \_ -> do
  result <- yokeFollow s (fromMaybe Null body)
@@ -319,11 +344,13 @@ dispatch transport s method target body = locked s $ do
  let (path,query)=T.breakOn "?" target; parts=filter (not . T.null) (T.splitOn "/" path); write=method `elem` ["POST","PUT"]; d=fromMaybe Null body
  when write $ require (case d of Object _->True; _->False) 400 "Expected a JSON object"
  cfg <- corporaSettings s
- when (write && not (any (`T.isPrefixOf` path) ["/api/yoke/","/api/telemetry","/api/preferences"])) (guardWriter s)
+ let guarded = write && not (any (`T.isPrefixOf` path) ["/api/yoke/","/api/telemetry","/api/preferences"])
+ following <- if guarded then isFollower s else pure False
  when (write && corporaStatus cfg/=Active && ("/messages" `T.isSuffixOf` path || "/run" `T.isSuffixOf` path || "/turns/" `T.isInfixOf` path)) $ failure 409 "Activate this corpora before starting work"
  let json code action = do value<-action; when write (notifyChange s); pure (code,encode value,"application/json; charset=utf-8")
      owner kind a=if kind=="groups" then void (G.getGroup s a False) else void (DB.agent s a)
  case (method,parts) of
+  _ | following -> json (H.statusCode H.accepted202) (forwardEdit s (Forwarded method target (bodyText d)))
   ("GET",["api","telemetry"]) -> json 200 $ do
    telemetry <- readIORef (serviceTelemetry s)
    maybe (pure (obj [("enabled",Bool False),("available",Bool False)])) (fmap toJSON . Telemetry.consentView) telemetry
@@ -343,6 +370,8 @@ dispatch transport s method target body = locked s $ do
   ("GET",["api","yoke","history"]) -> json (H.statusCode H.ok200) (yokeHistory s query)
   ("GET",["api","yoke","follow"]) -> json (H.statusCode H.ok200) (yokeFollowStatus s query)
   ("POST",["api","yoke","claim"]) -> json (H.statusCode H.ok200) (yokeClaim s)
+  ("GET",["api","yoke","outbox"]) -> json (H.statusCode H.ok200) (toJSON <$> queuedEdits s)
+  ("POST",["api","yoke","outbox","ack"]) -> json (H.statusCode H.ok200) (acknowledgeEdits s d)
   ("GET",["api","decision-prompts"]) -> json 200 (obj . (:[]) . ("prompts",) . arr <$> D.templates s)
   ("PUT",["api","decision-prompts",node]) -> json 200 (D.editTemplate s node d)
   ("GET",["api","agents",a,"tasks"]) -> do
