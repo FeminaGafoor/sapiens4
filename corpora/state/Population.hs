@@ -21,6 +21,7 @@ import TelemetryWire (osName)
 import qualified Store as DB
 import Memo
 import Workspace (seedMemoBookmark)
+import qualified Yoke
 
 settings :: Service -> Text -> IO Value
 settings s a = loadValue s ("settings/"<>a) empty
@@ -228,7 +229,7 @@ changeRetirement s a retire reason = do
 corporaSettings :: Service -> IO CorporaConfig
 corporaSettings s = loadValue s "corpora-settings" (CorporaConfig Nothing "This computer" "" Active 1 mempty)
 environmentKey :: Text
-environmentKey = "local/environment"
+environmentKey = Yoke.environmentKey
 ensureEnvironment :: Service -> IO ()
 ensureEnvironment s = do
  machineKey <- fmap deviceKey <$> readNativeDevice (serviceClock s)

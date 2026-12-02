@@ -154,12 +154,26 @@ handle runtime dispatch action = case action of
       when (D.s "status" info == "archived") $ throwError $ error "Restore this archived corpora before sending. Your draft is kept here."
       current <- if D.s "status" info == "paused" then C.lifecycle runtime (M.remote m) (F.contextCorpora d.record) "activate" else pure info
       C.request runtime (M.remote m) (F.contextCorpora d.record) ("/api/agents/" <> B.encodeURI (D.s "chief_id" current) <> "/messages") "POST" $ D.json {text: D.json d.fields.message}
+    M.InviteContact -> runDialog d invited $ C.json "/api/host/contacts/invite" "POST" (D.json {name:d.fields.name})
+    M.JoinContact -> case R.decodeValue d.fields.invitation of
+      Left failure -> E.modifyDialog d.identity (M.setDialogError failure)
+      Right invitation -> runDialog d joined $
+        C.json "/api/host/contacts/join" "POST" (D.json {invitation,name:d.fields.name,welcome:d.fields.message})
     M.RelayAdd -> case parseRelay $ d.fields.connection of
       Left failure -> E.modifyDialog d.identity (M.setDialogError $ failure)
       Right connection -> do
         let change = D.obj $ [Tuple "action" (D.text "save"),Tuple "name" (D.text $ S.trim $ d.fields.name),Tuple "connection" connection] <> if F.contextId d.record == "" then [] else [Tuple "id" $ D.json $ F.contextId d.record]
         if F.contextId d.record == (F.relays d.content).selected && F.contextConnection d.record /= connection then confirmRelay d change (d.fields.name) else changeRelay d change
     _ -> pure unit
+  invited value = do
+    let raw = D.get "invitation" value
+        link = if D.valid raw then R.invitationLink (X.invitation raw) else ""
+    H.modify_ \s -> s {dialog=map (\current -> current {fields=current.fields {link=link},status=M.Editing}) s.dialog}
+    dispatch LoadContacts
+  joined value = do
+    dispatch CloseDialog
+    E.notify $ "Request sent. Check the code with your contact: " <> D.s "code" value
+    dispatch LoadContacts
   runSave m d request = runDialog d (saved request.caption) $ E.api runtime m request.path request.method request.body
   saveTask m d deleted = runDialog d (saved request.caption) $ E.api runtime m request.path request.method request.body
     where
@@ -177,6 +191,8 @@ handle runtime dispatch action = case action of
     H.modify_ _ {dialog=Just $ next {content=F.relayRegistry content},dialogStack=[],sequence=next.identity}
     E.sync runtime
   changeRelay d data_ = runDialog d (\value -> when (D.b "reset" value) (resetRelay true) *> relayList value) $ C.json "/api/host/relays" "POST" $ D.put "revision" (D.json (F.relays d.content).revision) data_
+  finishRelay d = if S.null (F.contextCorpora d.record).key then dispatch CloseDialog
+    else dispatch $ OpenDialog M.HostPairing $ F.readyContext d.record
   confirmRelay d change to = do
     let current = fromMaybe (F.relay D.empty) $ A.find ((_ == (F.relays d.content).selected) <<< _.id) (F.relays d.content).servers
     push M.RelaySwitch $ F.ChangeRecord {change,saving:D.s "action" change == "save",from:current.name,to}
@@ -262,10 +278,10 @@ handle runtime dispatch action = case action of
             Right _ -> pure $ Just raw
     Intent.DoneRelay -> do
       let current = fromMaybe (F.relay D.empty) $ A.find ((_ == (F.relays d.content).selected) <<< _.id) (F.relays d.content).servers
-      if (F.contextCorpora d.record).key == "" then dispatch CloseDialog else if current.beta && not ((F.relays d.content).beta_accepted) then push M.RelayTerms d.record else dispatch $ OpenDialog M.HostPairing $ F.readyContext d.record
+      if current.beta && not ((F.relays d.content).beta_accepted) then push M.RelayTerms d.record else finishRelay d
     Intent.AcceptRelay -> do
       E.modifyDialog d.identity (M.setDialogBusy true)
-      receive d.identity (\_ -> dispatch $ OpenDialog M.HostPairing $ F.readyContext d.record) $
+      receive d.identity (\_ -> finishRelay d) $
         C.json "/api/host/relays" "POST" $ D.json {revision: D.json (F.relays d.content).revision, action: "accept-beta", accepted: true}
     Intent.HostPair intent -> do
       let revoking = intent == Intent.RevokeHost || intent == Intent.ReplaceHost

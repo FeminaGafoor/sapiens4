@@ -84,6 +84,7 @@ transact store method parts (Access bearer admin) body beta = A.transaction stor
    require (length recent<10) 429 "Beta is busy. Try again in a minute or use your own relay."
    A.putValue store "beta" (toJSON (toJSON time:recent))
   let address=get body "public_id"
+      contact=boolean (get body "contact")
   require (not beta || address/=Null) 400 "CORPORA identity required"
   when (address/=Null) $ do
    expected <- publicId (at body "corpora_id")
@@ -92,7 +93,9 @@ transact store method parts (Access bearer admin) body beta = A.transaction stor
    existing <- row store ("corpora/"<>text address)
    live <- row store ("rooms/"<>at existing "room")
    let expired = get live "expires"/=Null && expiry (get live "expires")<=time
-   require (not beta || live==Null || expired) 409 "Revoke the existing pairing before creating another"
+       vacant = live==Null || expired
+       roomFree = contact || not beta || vacant
+   require roomFree 409 "Revoke the existing pairing before creating another"
    require (existing==Null || at existing "identity"==at body "corpora_id") 409 "CORPORA ID collision"
   room <- token
   desktop <- token
@@ -101,7 +104,7 @@ transact store method parts (Access bearer admin) body beta = A.transaction stor
   let claim = obj
        [ ("identity",get body "corpora_id"),("room",str room),("public_key",get body "public_key")
        , ("expires",toJSON (time+fromIntegral pairingTTL)) ]
-  when (address/=Null) $ putRow store (RowKey "corpora" (text address)) claim
+  when (address/=Null && not contact) $ putRow store (RowKey "corpora" (text address)) claim
   pure (obj [("room",str room),("desktop",str desktop),("phone",str phone)])
  else do
   require (length parts>=3 && take 2 parts==["api","rooms"]) 404 "Not found"

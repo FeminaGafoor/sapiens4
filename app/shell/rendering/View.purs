@@ -15,6 +15,7 @@ import Sapiens.Dialog as Dialog
 import Sapiens.Html as V
 import Sapiens.Model as M
 import Sapiens.Navigation as N
+import Sapiens.Remote as Remote
 import Sapiens.Text as T
 import Sapiens.Work as Work
 import Sapiens.Workspace as Workspace
@@ -22,7 +23,10 @@ import Sapiens.Workspace as Workspace
 render :: M.Model -> V.Html
 render m = V.node "div" []
   [V.div "app" [header m,emptyCorpora m,installGate m,V.textNode "p" [V.id "corpora-startup-feedback",V.attr "role" "status"] (m.feedback)
-    ,V.node "div" [V.cls "main-grid",V.hidden $ A.null m.agents || m.installRequired,V.attr "data-visible-panes" $ show $ A.length panes,V.style $ "grid-template-columns:" <> S.joinWith " " columns] [sidebar m,conversation m,Workspace.view m]]
+    ,V.node "div"
+      [V.cls "main-grid",V.hidden $ A.null m.agents || m.installRequired,V.attr "data-visible-panes" $ show $ A.length panes
+      ,V.style $ "grid-template-columns:" <> S.joinWith " " columns]
+      [sidebar m,if M.people m then directChat m else conversation m,Workspace.view m]]
   ,Dialog.view m,V.textNode "div" [V.id "toast",V.cls $ "toast " <> if m.toast /= "" then "visible" else "",V.attr "role" "status",V.attr "aria-live" "polite"] (m.toast)]
   where
   panes = M.visiblePanes m
@@ -105,18 +109,75 @@ installGate m = V.node "section" [V.id "mobile-install-gate",V.label "Install Sa
 sidebar :: M.Model -> V.Html
 sidebar m = V.node "aside" [V.cls "sidebar",V.id "chat-list-panel",V.label "Chat list",V.hidden $ not $ A.elem N.Sidebar panes]
   [V.div "sidebar-heading" [V.textNode "h1" [V.id "corpora-identity",V.cls "corpora-identity",V.attr "title" $ m.snapshot.corpora.id] (D.fallback "Connecting…" $ m.snapshot.corpora.name),V.span [V.id "agent-count",V.label "Sapi count"] (show $ A.length $ A.filter (\a -> not $ M.isGroup a || a.retired || a.archived) m.agents),V.div "sidebar-actions" [V.control [V.id "search-toggle",V.cls "icon-button",V.label "Search Corpora",V.attr "aria-expanded" $ show m.searchOpen] "⌕" (ToggleSearch),V.icon "Create through Chief" "＋" $ DialogCommand Intent.CreateAgent]]
-  ,V.node "div" [V.cls "scope-switch",V.label "Agent views"] $ map (\(Tuple scope label) -> V.control [V.cls $ if m.scope == scope then "active" <> if m.groupView /= Nothing then " group-open" else "" else "",V.attr "aria-pressed" $ show $ m.scope == scope,V.disabled $ scope == N.Groups && not (A.any (\a -> M.isGroup a && not (a.archived)) m.agents)] (label) (SetScope scope)) [Tuple N.All "All",Tuple N.Sapis "Sapis",Tuple N.Groups "Groups"]
+  ,V.node "div" [V.cls "scope-switch",V.label "Agent views"] $ map scopeTab scopes
   ,V.node "label" [V.id "corpora-search",V.cls $ "search-field " <> if m.searchOpen then "search-open" else ""] [V.span [V.attr "aria-hidden" "true"] "⌕",V.node "input" [V.id "agent-search",V.attr "type" "search",V.attr "placeholder" "Find a Sapi or Group…",V.label "Search agents",V.value m.search,V.input Search] [],V.textNode "kbd" [] "/"]
-  ,V.node "div" [V.id "agent-list",V.cls "agent-list"] $ map row $ M.roster m
+  ,if M.people m then peopleList m else V.node "div" [V.id "agent-list",V.cls "agent-list"] $ map row $ M.roster m
   ,V.node "footer" [V.cls "sidebar-bottom"] [V.div "resource-card" [V.node "button" [V.id "resource-button",V.cls "resource-open",V.label "Open shared computer",V.click $ OpenDialog M.Computer F.NoRecord] [V.span [V.cls "computer-icon",V.attr "aria-hidden" "true"] "▣",V.textNode "strong" [] "SHARED COMPUTER",V.node "span" [V.id "resource-status",V.cls $ "status-dot " <> if owner == "" then "idle" else ""] []],V.textNode "small" [V.id "resource-owner"] (if owner /= "" then "In use · " <> (M.agent m owner).name else if m.snapshot.computer.built then "Blindly4 · Available" else "Blindly4 · Build required")]]]
   where
   panes = M.visiblePanes m
   owner = m.snapshot.computer.owner
   group = M.maybeGroup m
+  scopes = [Tuple N.All "All",Tuple N.Sapis "Sapis",Tuple N.Groups "Groups"]
+    <> if M.remote m then [] else [Tuple N.People "People"]
+  scopeTab (Tuple scope label) = V.control
+    [V.cls $ if m.scope == scope then "active" <> if m.groupView /= Nothing then " group-open" else "" else ""
+    ,V.attr "aria-pressed" $ show $ m.scope == scope
+    ,V.disabled $ scope == N.Groups && not (A.any (\a -> M.isGroup a && not (a.archived)) m.agents)] label (SetScope scope)
   row a = let pinned = a.id == (if group.id /= "" then group.lead else m.snapshot.main_agent_id)
               caption = a.name <> if group.id /= "" && pinned then " · Lead" else ""
           in V.div "agent-entry" [V.node "div" [V.cls $ "agent-row " <> (if a.id == m.selected then "active " else "") <> (if pinned then "main-sapi-row " else "") <> if M.isGroup a then "group-row" else "",V.click $ if group.id /= "" && not (M.isGroup a) then DialogCommand $ Intent.MentionGroup a else Select $ a.id]
             [T.avatar a (if pinned then "main-sapi-avatar" else "") true,V.div "agent-row-copy" [V.div "agent-row-name" [V.textNode "button" [V.cls "agent-name",V.label $ "Open " <> caption,V.attr "aria-current" $ show $ a.id == m.selected,V.on "click" \e -> Link e $ Select $ a.id] (a.name),if M.isGroup a then V.span [V.cls "group-chip",V.style $ "--group-color:" <> T.color (a.color),V.label $ show (A.length $ a.members) <> " members"] (show $ A.length $ a.members) else T.groupLabels m a true],V.p "" $ (if group.id /= "" && pinned then "Lead · " else "") <> if group.id /= "" then a.role else D.fallback "Shared workspace" $ a.preview]]]
+
+peopleList :: M.Model -> V.Html
+peopleList m = V.node "div" [V.id "people-list",V.cls "agent-list"] $
+  [V.div "pairing-actions"
+    [V.button "" "＋ Invite" $ OpenDialog M.InviteContact F.NoRecord,V.button "" "Join" $ OpenDialog M.JoinContact F.NoRecord]]
+  <> if A.null m.contacts then [V.p "empty" "No contacts yet. Invite someone, or join with their link."]
+     else map entry m.contacts
+  where
+  entry c = V.div "agent-entry"
+    [V.node "div" [V.cls $ "agent-row " <> if c.id == m.contact then "active" else "",V.click $ SelectContact c.id]
+      [V.div "agent-row-copy"
+        [V.div "agent-row-name" [V.textNode "button" [V.cls "agent-name",V.label $ "Open " <> name c] (name c)]
+        ,V.p "" $ contactStatus c]]
+    ,V.when (c.state == X.ContactPending) $ V.div "contact-request"
+      [V.p "" $ "Code " <> c.code,V.when (not (S.null c.welcome)) $ V.p "" c.welcome
+      ,V.div "pairing-actions" [V.button "" "Accept" $ AcceptContact c.id,V.button "" "Decline" $ DeclineContact c.id]]
+    ,V.when (c.state == X.ContactInvited) $ case c.invitation of
+      Just invitation -> V.button "" "Copy link" $ Copy (Remote.invitationLink invitation) "Invitation link copied."
+      Nothing -> V.empty]
+  name c = D.fallback (unnamed c.state) c.name
+  unnamed state = if state == X.ContactWaiting then "Request sent" else "Invitation not used yet"
+  contactStatus c = case c.state of
+    X.ContactInvited -> "Invitation sent"
+    X.ContactWaiting -> "Waiting for approval · code " <> c.code
+    X.ContactPending -> "Wants to connect"
+    X.ContactAccepted -> "Connected"
+    X.ContactUnknown -> ""
+
+directChat :: M.Model -> V.Html
+directChat m = V.node "section"
+  [V.cls "conversation",V.id "chat-panel",V.label "Direct messages",V.hidden $ not $ A.elem N.ChatPane panes] $
+  case M.selectedContact m of
+    Nothing -> [V.p "empty" "Choose a contact, or invite someone to start a direct message."]
+    Just c ->
+      [V.node "div" [V.cls "agent-heading",V.id "agent-heading"]
+        [V.div "" [V.div "agent-title" [V.textNode "h2" [] (D.fallback "Contact" c.name)]
+        ,V.p "agent-role" $ if c.state == X.ContactAccepted then "Direct message" else "Not connected yet"]]
+      ,V.node "div" [V.cls "conversation-body",V.id "conversation-body"] $
+        if A.null m.directMessages then [V.p "empty" "No messages yet."] else map (bubble c) m.directMessages
+      ,V.node "div" [V.cls "composer-area"]
+        [V.node "form" [V.cls "composer",V.id "direct-form",V.submit SendDirect]
+          [V.node "textarea" [V.id "direct-input",V.label "Direct message",V.attr "rows" "2",V.attr "maxlength" "4000"
+            ,V.value m.directDraft,V.input DirectDraft,V.disabled (c.state /= X.ContactAccepted)] []
+          ,V.div "composer-bottom"
+            [V.textNode "button" [V.attr "type" "submit",V.cls "send-button",V.label "Send message"
+              ,V.disabled (c.state /= X.ContactAccepted || S.null (S.trim m.directDraft))] "↑"]]]]
+  where
+  panes = M.visiblePanes m
+  bubble c message = V.node "div" [V.cls $ "message " <> if message.author == X.Mine then "user" else ""]
+    [V.div "message-meta" [V.textNode "strong" [] (if message.author == X.Mine then "You" else D.fallback "Contact" c.name)]
+    ,V.div "message-bubble" [V.p "" message.text]]
 
 conversation :: M.Model -> V.Html
 conversation m = V.node "section" [V.cls "conversation",V.id "chat-panel",V.label "Agent conversation",V.hidden $ not $ A.elem N.ChatPane panes]

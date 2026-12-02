@@ -85,6 +85,8 @@ make kind record m = {kind,title,record,fields,content,status:M.Editing,identity
     M.RelayTerms -> "Use beta relay?"
     M.Installation -> "Add to Home Screen"
     M.Notice -> "Connection notice"
+    M.InviteContact -> "Invite a contact"
+    M.JoinContact -> "Join a contact"
   fields = case kind of
     M.AgentSettings -> base {manager=(orchestration m $ F.contextId record).manager}
     M.GroupTask -> case record of
@@ -231,8 +233,21 @@ body m d = case d.kind of
   M.RelayTerms -> V.div "" [V.p "" "For sensitive work, use your own securely maintained relay.",V.p "" "Provided “as is,” without warranties. Use at your own risk.",V.p "" "To the extent permitted by law, authors, contributors, and operators disclaim liability for losses or damages from this service.",V.p "" "Non-excludable rights and liabilities remain unaffected.",V.node "label" [V.cls "relay-check"] [V.node "input" [V.attr "type" "checkbox",V.bool "checked" $ field F.Accepted == "true",V.check $ \b -> Field F.Accepted $ show b] [],V.text "I accept these beta terms."],V.div "pairing-actions" [V.button "" "Back" $ DialogCommand Intent.BackRelay,V.button "" "Use my relay" $ DialogCommand Intent.AddRelay,V.control [V.disabled $ field F.Accepted /= "true" || (M.dialogBusy d)] "Use beta" (DialogCommand Intent.AcceptRelay)]]
   M.Installation -> V.div "" [V.node "ol" [] $ map (\s -> V.textNode "li" [] (s)) (if ios then ["In Safari, tap Share.","Add to Home Screen. Open as Web App on → Add.","Open Sapiens4 from Home Screen."] else ["In Chrome, tap ⋮.","Install and create shortcut. Then tap Install.","Open Sapiens4 from Home Screen."]),V.button "" "Install Sapiens4" $ DialogCommand Intent.InstallPrompt,V.link "https://sapiens4.ai/help?q=add2homescreen" "Need help? ↗"]
   M.Notice -> V.div "" [V.p "" $ field F.Message,V.button "" "OK" CloseDialog]
+  M.InviteContact -> if S.null (field F.Link) then V.div "" [form "Create invitation"
+      [V.p "" "Send the link to the person you want to message. You both see the same code before you accept."
+      ,input "Your name" F.Name [V.bool "required" true,V.attr "maxlength" "80",V.attr "autocomplete" "off"]],relays]
+    else V.div ""
+      [V.p "" "Send this link to your contact. Compare the code when their request arrives."
+      ,V.node "input" [V.id "contact-invite-link",V.label "Invitation link",V.bool "readOnly" true,V.value (field F.Link)] []
+      ,V.div "pairing-actions"
+        [V.button "" "Copy link" $ Copy (field F.Link) "Invitation link copied.",V.button "" "Done" CloseDialog]]
+  M.JoinContact -> V.div "" [form "Send request"
+    [textarea "Invitation link" F.Invitation 2 [V.bool "required" true,V.bool "spellcheck" false,V.attr "autocomplete" "off"]
+    ,input "Your name" F.Name [V.bool "required" true,V.attr "maxlength" "80",V.attr "autocomplete" "off"]
+    ,textarea "Welcome note (optional)" F.Message 2 [V.attr "maxlength" "500"]],relays]
   where
   field key = F.fieldValue key d.fields
+  relays = V.div "pairing-actions" [V.button "" "Relay servers" $ OpenDialog M.RelayList F.NoRecord]
   settingsLink caption description kind = V.controlWith [V.cls "workspace-settings-link",V.label caption]
     [V.node "span" [] [V.textNode "strong" [] caption,V.textNode "small" [] description],V.chevron true] (OpenDialog kind F.NoRecord)
   input caption key props = V.field "input" caption key (field key) props []

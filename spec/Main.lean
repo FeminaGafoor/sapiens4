@@ -44,7 +44,12 @@ def browserJobs : List Job := [
   ("Keep one host key across pairings and restart", Founder.keepOneHostKeyAcrossPairings),
   ("Keep one environment across restart", User.keepOneEnvironmentAcrossRestart),
   ("Share history without device keys", User.shareHistoryWithoutDeviceKeys),
-  ("Catch up from another machine without repeating", User.catchUpWithoutRepeating)]
+  ("Catch up from another machine without repeating", User.catchUpWithoutRepeating),
+  ("Hand the writer back and forth without echoes", User.handOverWriterWithoutEchoes),
+  ("Keep a replica of a paired corpora through the relay", Founder.keepReplicaThroughRelay),
+  ("Take over a corpora when its writer goes away", Founder.takeOverWhenTheWriterGoesAway),
+  ("Hand a corpora back and forth through the relay", Founder.handACorporaBackAndForth),
+  ("Invite a contact, confirm the code and exchange messages", Founder.inviteAContactAndExchangeMessages)]
 
 def desktopJobs : List Job := [
   ("Desktop messaging and reply persistence", User.sendAndReadOneDesktopReply),

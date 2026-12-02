@@ -9,6 +9,7 @@ import Control.Parallel (parallel, sequential)
 import Control.Promise (toAffE)
 import Data.Argonaut.Core (Json, toString)
 import Data.Array as A
+import Data.String as S
 import Data.Either (Either(..), either)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Foldable (traverse_)
@@ -25,6 +26,7 @@ import Sapiens.Action (Action(..), AppUpdateNotice(..), Success(..))
 import Sapiens.Connections as C
 import Sapiens.CorporaEffects as Corpora
 import Sapiens.Data as D
+import Sapiens.Domain as X
 import Sapiens.Browser as Browser
 import Sapiens.DialogEffects as Dialog
 import Sapiens.Effects as E
@@ -100,7 +102,7 @@ handle runtime input = session input
       E.sync runtime
       dispatch TelemetryTick
     Finalize -> liftEffect $ C.dispose runtime
-    Poll -> checkAppUpdate *> reconnectHostCrypto *> dispatch TelemetryTick *> E.runUpdate runtime dispatch U.Poll
+    Poll -> checkAppUpdate *> reconnectHostCrypto *> dispatch TelemetryTick *> E.runUpdate runtime dispatch U.Poll *> dispatch LoadContacts
     TelemetryConsent on -> do
       unless on $ H.modify_ _ {telemetryEnabled=false}
       E.attempt (C.json "/api/host/telemetry" "PUT" (D.json {enabled:on})) \result -> case result of
@@ -213,6 +215,7 @@ handle runtime input = session input
       m <- H.get
       dispatch $ Select $ m.snapshot.main_agent_id
       E.runUpdate runtime dispatch $ U.SetScope scope
+      when (scope == N.People) $ dispatch LoadContacts
     Navigate (N.Work N.Memo _) -> dispatch CloseMenu *> dispatch (Browser Browser.OpenMemo)
     Navigate activity -> E.captureScroll *> E.runUpdate runtime dispatch (U.Navigate activity)
     DefaultWork -> H.get >>= dispatch <<< Navigate <<< Work.defaultActivity
@@ -270,10 +273,38 @@ handle runtime input = session input
     OpenLink url -> do
       m <- H.get
       when (Workspace.native m) $ dispatch $ Browser $ Browser.Open (Browser.WebAddress url) Nothing
+    LoadContacts -> loadContacts
+    SelectContact key -> H.modify_ (_ {contact=key,directMessages=[]}) *> loadContacts
+    AcceptContact key -> contactCommand key "accept" "Contact accepted."
+    DeclineContact key -> do
+      confirmed <- liftEffect $ B.confirm "Remove this contact? Messages with them are deleted from this computer."
+      when confirmed do
+        H.modify_ \m -> if m.contact == key then m {contact="",directMessages=[]} else m
+        contactCommand key "decline" "Contact removed."
+    DirectDraft text -> H.modify_ _ {directDraft=text}
+    SendDirect -> do
+      m <- H.get
+      let text = S.trim m.directDraft
+          path = contactPath m.contact <> "/messages"
+      unless (S.null text || S.null m.contact) $ E.attempt (C.json path "POST" (D.json {text})) \result -> case result of
+        Left failure -> E.notify $ message failure
+        Right _ -> H.modify_ (_ {directDraft=""}) *> loadContacts
     _ -> do
       handled <- Corpora.handle runtime dispatch action
       voiced <- if handled then pure true else Voice.handle runtime dispatch action
       unless voiced $ Dialog.handle runtime dispatch action
+  contactPath key = "/api/host/contacts/" <> B.encodeURI key
+  contactCommand key step caption = E.attempt (C.json (contactPath key <> "/" <> step) "POST" D.empty) \result -> case result of
+    Left failure -> E.notify $ message failure
+    Right _ -> E.notify caption *> loadContacts
+  loadContacts = do
+    m <- H.get
+    when (M.people m) do
+      E.attempt (C.json "/api/host/contacts" "GET" D.null) $ either (const $ pure unit) \value ->
+        H.modify_ _ {contacts=map X.contact $ D.rows "contacts" value}
+      let messages = C.json (contactPath m.contact <> "/messages") "GET" D.null
+      unless (S.null m.contact) $ E.attempt messages $ either (const $ pure unit) \value ->
+        H.modify_ \s -> if s.contact == m.contact then s {directMessages=map X.directMessage $ D.rows "messages" value} else s
   browserReceived epoch owner op = E.runUpdate runtime dispatch <<< U.BrowserReceived epoch owner op <<< either (Left <<< message) Right
   focusComposer = liftEffect $ B.focus "#message-input"
   updateEnvironment = liftEffect Platform.environment >>= \env -> H.modify_ _ {env=env}

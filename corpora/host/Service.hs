@@ -2,8 +2,8 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE CPP #-}
 module Service
- ( Service, APIError(..), openService, busyService, prepareService, prepareUpdatedService, startService
- , closeService, serviceRoot, attachEndpoint, Route(..), dispatch, corporaIdentity ) where
+ ( Service, APIError(..), openService, busyService, prepareService, prepareUpdatedService, startService, closeService
+ , serviceRoot, attachEndpoint, Route(..), dispatch, corporaIdentity, advanceCursor, rollBackTo, rolledAt, storedCursor ) where
 
 import Control.Concurrent
 import Admission
@@ -17,9 +17,11 @@ import qualified Data.ByteString.Lazy as BL
 import Data.IORef
 import qualified Data.Map.Strict as M
 import qualified Data.Set as Set
+import Data.Char (isDigit)
 import Data.Maybe
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUID
 import System.Directory
@@ -35,9 +37,13 @@ import qualified Computer
 import qualified Store as DB
 import qualified AppStorage as A
 import qualified Append4.KV as K
-import Environment (EnvironmentRecord(..))
-import Yoke (readAfter, shareable)
-import Config (yokeHistoryLimit)
+import Environment (EnvironmentId(..), EnvironmentRecord(..))
+import Yoke
+ ( Forwarded(..), Outbox, ReplayStep(..), Refusal(..), WriterClaim(..), acceptFollow, claimNext, cursorKey, freshAppends
+ , needsRollback, outboxKey, planPage, planRollback, readAfter, replayStep, rolledAtKey, rolledTermKey, shareable
+ , withoutEdits, writerKey )
+import Config (yokeHistoryLimit, yokeStart)
+import Data.Aeson.Types (parseEither)
 import qualified Network.HTTP.Types as H
 import qualified Migrations
 import qualified Clock
@@ -109,9 +115,17 @@ openService clock gate telemetry choice path = do
        recoverVoice s
        D.reconcileWorks s
        GC.reconcileGroups s
-       DB.record s [chief] "corpora" "system.started" empty "system" Nothing
+       lifecycle s CorporaStarted
        pure s
  initialize `onException` cleanup
+data Lifecycle = CorporaStarted | CorporaStopped
+lifecycleEvent :: Lifecycle -> Text
+lifecycleEvent CorporaStarted = "system.started"
+lifecycleEvent CorporaStopped = "system.stopped"
+lifecycle :: Service -> Lifecycle -> IO ()
+lifecycle s moment = isFollower s >>= \following -> unless following $ do
+ chief <- DB.mainAgent s
+ DB.record s [chief] "corpora" (lifecycleEvent moment) empty "system" Nothing
 attachEndpoint :: Service -> Text -> IO ()
 attachEndpoint s url = locked s $ do
  writeIORef (serviceEndpoint s) url
@@ -153,8 +167,7 @@ closeService s = do
   mapM_ cancel worker
   E.stopRuns s
   atomically (readTVar (serviceRuns s) >>= \runs -> unless (M.null runs) retry)
-  (do chief <- DB.mainAgent s
-      DB.record s [chief] "corpora" "system.stopped" empty "system" Nothing)
+  lifecycle s CorporaStopped
    `finally` (A.closeStore (serviceStore s) `finally` unlockFile (serviceFileLock s))
 snapshotUnlocked :: Service -> IO Value
 snapshotUnlocked s = do
@@ -205,7 +218,7 @@ validatePreferences rows groups d = do
  when (has d "selected") $ check (get d "selected" `elem` map (`get` "id") (rows++groups)) 400 "Unknown selected Sapi"
  when (get d "groupView"/=Null) $ check (get d "groupView" `elem` map (`get` "id") groups) 400 "Unknown Group view"
  check (get d "panel" `fallback` str "chat" `elem` map str ["chat","tasks","notes","work","updates"]) 400 "Unknown panel"
- check (get d "scope" `fallback` str "all" `elem` map str ["all","sapis","groups"]) 400 "Unknown view"
+ check (get d "scope" `fallback` str "all" `elem` map str ["all","sapis","groups","people"]) 400 "Unknown view"
  forM_ (pairs (get d "panes")) $ \(k,v) -> check (k `elem` ["sidebar","chat","workspace"] && (case v of Bool _->True; _->False)) 400 "Invalid panel visibility"
  forM_ (pairs (get d "drafts")) $ \(_,v) -> check (case v of String t->T.length t<=maxTextLength; _->False) 400 "Invalid draft"
 
@@ -225,12 +238,113 @@ yokeHistory s query = do
  after <- maybe (failure (H.statusCode H.badRequest400) "Expected after as a whole number") pure (readAfter query)
  source <- loadValue s environmentKey (Nothing :: Maybe EnvironmentRecord)
  page <- K.historyPage (serviceStore s) after yokeHistoryLimit
- pure (obj [("environment",toJSON (environmentId <$> source)),("appends",toJSON (map shareable page))])
+ standing <- loadValue s writerKey (Nothing :: Maybe WriterClaim)
+ pure (obj [("environment",toJSON (environmentId <$> source)),("writer",toJSON standing),("appends",toJSON (map shareable page))])
+placeless :: Text
+placeless = "This machine has no environment yet. Open its Sapiens4 window once."
+yokeClaim :: Service -> IO Value
+yokeClaim s = do
+ ownPlace <- loadValue s environmentKey (Nothing :: Maybe EnvironmentRecord)
+ holder <- maybe (failure (H.statusCode H.conflict409) placeless) (pure . environmentId) ownPlace
+ held <- loadValue s writerKey (Nothing :: Maybe WriterClaim)
+ let claimed = claimNext holder held
+ unless (Just claimed == held) (saveValue s writerKey claimed)
+ pure (toJSON claimed)
+followRefusal :: Refusal -> Text
+followRefusal NotTheWriter = "This machine cannot follow itself"
+followRefusal StaleTerm = "This machine already follows a newer writer"
+
+storedCursor :: Service -> EnvironmentId -> IO Integer
+storedCursor s source = K.getValue (serviceStore s) (cursorKey source) >>= maybe (pure yokeStart) K.integerValue
+
+unrecoverable :: Text
+unrecoverable = "This machine cannot rebuild the history it shared with the writer"
+
+rollBackTo :: Service -> WriterClaim -> Integer -> IO ()
+rollBackTo s claim shared = locked s (rollBack s claim shared)
+
+rollBack :: Service -> WriterClaim -> Integer -> IO ()
+rollBack s claim shared = do
+ let store = serviceStore s
+ marked <- K.getValue store (rolledTermKey (claimEnvironment claim)) >>= traverse K.integerValue
+ when (needsRollback marked claim) $ do
+  sharedState <- K.snapshotAt store shared >>= maybe (failure (H.statusCode H.conflict409) unrecoverable) pure
+  latestState <- K.readSnapshot store
+  let landing = succ (K.version latestState)
+      steps = planRollback claim landing (K.entries sharedState) (K.entries latestState)
+  outcome <- K.enqueue store (K.Transaction T.empty [] steps) (Just (K.version latestState)) >>= K.await
+  case replayStep outcome of
+   Replayed -> pure ()
+   ReplayRejected rejected -> failure (H.statusCode H.conflict409) (T.pack ("Rollback stopped: " <> show rejected))
+
+rolledAt :: Service -> EnvironmentId -> IO Integer
+rolledAt s peer = K.getValue (serviceStore s) (rolledAtKey peer) >>= maybe (pure yokeStart) K.integerValue
+
+advanceCursor :: Service -> EnvironmentId -> Integer -> IO ()
+advanceCursor s source reached = locked s $ do
+ known <- storedCursor s source
+ when (known < reached) (K.putValue (serviceStore s) (cursorKey source) (K.integerAtom reached))
+
+yokeFollowStatus :: Service -> Text -> IO Value
+yokeFollowStatus s query = do
+ source <- maybe (failure (H.statusCode H.badRequest400) "Expected source") (pure . EnvironmentId) (T.stripPrefix "?source=" query)
+ self <- ownEnvironment s
+ held <- loadValue s writerKey (Nothing :: Maybe WriterClaim)
+ after <- storedCursor s source
+ landing <- rolledAt s source
+ pure (obj [("environment",toJSON self),("writer",toJSON held),("after",toJSON after),("rolled_at",toJSON landing)])
+
+yokeFollow :: Service -> Value -> IO Value
+yokeFollow s d = do
+ let page = withObject "Follow" (\o -> (,,,) <$> o .: "environment" <*> o .:? "writer" <*> o .: "appends" <*> o .: "shared")
+ (source, offered, appends, shared) <- either (failure (H.statusCode H.badRequest400) . T.pack) pure (parseEither page d)
+ claim <- maybe (failure (H.statusCode H.conflict409) "A follower needs the writer's claim") pure offered
+ require (claimEnvironment claim == source) (H.statusCode H.conflict409) "The claim belongs to another machine"
+ self <- ownEnvironment s
+ me <- maybe (failure (H.statusCode H.conflict409) placeless) pure self
+ held <- loadValue s writerKey (Nothing :: Maybe WriterClaim)
+ either (failure (H.statusCode H.conflict409) . followRefusal) pure (acceptFollow me held claim)
+ rollBack s claim shared
+ after <- storedCursor s source
+ forM_ (planPage self source (freshAppends after appends)) $ \step -> do
+  outcome <- K.submit (serviceStore s) step >>= K.await
+  case replayStep outcome of
+   Replayed -> pure ()
+   ReplayRejected rejected -> failure (H.statusCode H.conflict409) (T.pack ("Follow stopped: " <> show rejected))
+ notifyChange s
+ latest <- storedCursor s source
+ pure (obj [("after",toJSON latest)])
+
+queuedEdits :: Service -> IO Outbox
+queuedEdits s = loadValue s outboxKey M.empty
+
+bodyText :: Value -> Text
+bodyText = TE.decodeUtf8 . BL.toStrict . encode
+
+forwardEdit :: Service -> Forwarded -> IO Value
+forwardEdit s edit = do
+ stamp <- T.filter isDigit <$> now
+ suffix <- newId
+ let ident = stamp <> "-" <> suffix
+ queued <- queuedEdits s
+ saveValue s outboxKey (M.insert ident edit queued)
+ pure (obj [("forwarded",Bool True),("id",str ident)])
+
+acknowledgeEdits :: Service -> Value -> IO Value
+acknowledgeEdits s d = do
+ (acknowledged :: [Text]) <- field (H.statusCode H.badRequest400) d "ids"
+ queued <- queuedEdits s
+ saveValue s outboxKey (withoutEdits acknowledged queued)
+ pure (obj [("acknowledged",toJSON acknowledged)])
 
 data Route = Route Text Text
 
 dispatch :: Telemetry.RequestTransport -> Service -> Route -> Maybe Value -> IO (Int,BL.ByteString,Text)
+dispatch _ s (Route "POST" "/api/yoke/follow") body = withMVar (serviceGuard s) $ \_ -> do
+ result <- yokeFollow s (fromMaybe Null body)
+ pure (H.statusCode H.ok200,encode result,"application/json; charset=utf-8")
 dispatch _ s (Route "PUT" "/api/model-settings") body = do
+ guardWriter s
  requested <- decodeValue 400 (fromMaybe Null body)
  Provider.validateModelSettingsDraft s requested
  saved <- locked s (saveModelSettings s requested)
@@ -239,10 +353,13 @@ dispatch transport s (Route method target) body = locked s $ do
  let (path,query)=T.breakOn "?" target; parts=filter (not . T.null) (T.splitOn "/" path); write=method `elem` ["POST","PUT"]; d=fromMaybe Null body
  when write $ require (case d of Object _->True; _->False) 400 "Expected a JSON object"
  cfg <- corporaSettings s
+ let guarded = write && not (any (`T.isPrefixOf` path) ["/api/yoke/","/api/telemetry","/api/preferences"])
+ following <- if guarded then isFollower s else pure False
  when (write && corporaStatus cfg/=Active && ("/messages" `T.isSuffixOf` path || "/run" `T.isSuffixOf` path || "/turns/" `T.isInfixOf` path)) $ failure 409 "Activate this corpora before starting work"
  let json code action = do value<-action; when write (notifyChange s); pure (code,encode value,"application/json; charset=utf-8")
      owner kind a=if kind=="groups" then void (G.getGroup s a False) else void (DB.agent s a)
  case (method,parts) of
+  _ | following -> json (H.statusCode H.accepted202) (forwardEdit s (Forwarded method target (bodyText d)))
   ("GET",["api","telemetry"]) -> json 200 $ do
    telemetry <- readIORef (serviceTelemetry s)
    maybe (pure (obj [("enabled",Bool False),("available",Bool False)])) (fmap toJSON . Telemetry.consentView) telemetry
@@ -261,6 +378,10 @@ dispatch transport s (Route method target) body = locked s $ do
   ("GET",["api","corpora","operations",operation]) -> json 200 $ do identity<-corporaIdentity s; pure (obj [("applied",Bool (has (toJSON (corporaOperations cfg)) operation)),("corpora",identity)])
   ("PUT",["api","corpora","lifecycle"]) -> json 200 (Mgt.lifecycle s d)
   ("GET",["api","yoke","history"]) -> json (H.statusCode H.ok200) (yokeHistory s query)
+  ("GET",["api","yoke","follow"]) -> json (H.statusCode H.ok200) (yokeFollowStatus s query)
+  ("POST",["api","yoke","claim"]) -> json (H.statusCode H.ok200) (yokeClaim s)
+  ("GET",["api","yoke","outbox"]) -> json (H.statusCode H.ok200) (toJSON <$> queuedEdits s)
+  ("POST",["api","yoke","outbox","ack"]) -> json (H.statusCode H.ok200) (acknowledgeEdits s d)
   ("GET",["api","decision-prompts"]) -> json 200 (obj . (:[]) . ("prompts",) . arr <$> D.templates s)
   ("PUT",["api","decision-prompts",node]) -> json 200 (D.editTemplate s node d)
   ("GET",["api","agents",a,"tasks"]) -> do

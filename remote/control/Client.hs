@@ -18,9 +18,13 @@ import Data.IORef
 import qualified Data.Text as T
 import Data.Text (Text)
 import qualified Data.UUID as UUID
+import qualified Network.HTTP.Types as H
 import System.Info
 import System.Environment
 
+
+silentMessage :: Text
+silentMessage = "The other machine did not answer. It may be off or asleep."
 
 data ClientTransport = Disconnected | Connected Text SocketClient
 data Client = Client
@@ -76,7 +80,7 @@ exchange c payload duration = withMVar (clientGuard c) $ \_ -> do
   void $ transport $ socketCall socket (SendFrame frame)
   let wait = do
        nowTime <- seconds
-       unless (nowTime < time+duration) $ ioError (userError "Host did not respond")
+       unless (nowTime < time+duration) (closeClient c >> failure (H.statusCode H.gatewayTimeout504) silentMessage)
        incoming <- transport (socketReceive socket)
        case incoming of
         Nothing -> wait

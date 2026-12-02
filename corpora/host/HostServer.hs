@@ -14,6 +14,7 @@ import Assets
 import HTTP
 import Bridge
 import BrowserCrypto
+import Contacts
 import HeadlessBrowser (startHeadlessBrowser)
 import Registry
 import qualified Onboarding as O
@@ -136,6 +137,7 @@ openLocal clock gate reporterRef browser startWorkers choice root requested mana
   flip onException (Socket.close socket) $ do
    Service.attachEndpoint service ("http://127.0.0.1:"<>T.pack (show port))
    bridge <- newBridge browser service
+   contacts <- newContacts bridge
    activated <- newMVar False
    let child selection path = do
         running <- readMVar activated
@@ -147,12 +149,13 @@ openLocal clock gate reporterRef browser startWorkers choice root requested mana
    let settings = setServerName "Sapiens4" $ setPort port $ setHost "127.0.0.1" $ setGracefulCloseTimeout1 1000 $ setGracefulShutdownTimeout (Just 5) $ setInstallShutdownHandler (putMVar shutdown) $ setBeforeMainLoop (putMVar ready ()) defaultSettings
    let exposed = if managed then Nothing else Just registry
    worker <- async $ withAsync (watchSnapshotFiles service) $ \watcher ->
-    link watcher >> runSettingsSocket settings socket (application service bridge exposed onboarding port)
+    link watcher >> runSettingsSocket settings socket (application service bridge contacts exposed onboarding port)
    void (race (wait worker) (takeMVar ready))
    heartbeat <- newMVar Nothing
    transcriber <- newMVar (pure ())
    let activate = modifyMVar_ activated $ \done -> if done then pure True else do
         startRegistry registry
+        startReplicas registry
         Service.startService service
         unless managed $ do
          reporter <- readIORef (serviceTelemetry service)
@@ -165,12 +168,14 @@ openLocal clock gate reporterRef browser startWorkers choice root requested mana
            Telemetry.requestFlush telemetry
          modifyMVar_ heartbeat (const (pure (Just task)))
         startBridge bridge
+        startContacts contacts
         startTranscriber service >>= \stopVoice -> modifyMVar_ transcriber (const (pure stopVoice))
         pure True
    stopped <- newMVar False
    let stop = modifyMVar_ stopped $ \done -> if done then pure True else do
         mapM_ O.closeOnboarding onboarding
         closeRegistry registry
+        closeContacts contacts
         closeBridge bridge
         readMVar heartbeat >>= mapM_ cancel
         readMVar shutdown >>= id
@@ -190,8 +195,8 @@ localRequest port write headers = do
  check (originHeader==Nothing || originHeader==(("http://" <>) <$> host)) 403 "Same-origin request required"
  when write (check (localIntent headers && jsonContent headers) 403 "Local JSON request required")
 
-application :: Service -> Bridge -> Maybe Registry -> Maybe O.Onboarding -> Int -> Application
-application service bridge registry onboarding port req respond
+application :: Service -> Bridge -> Contacts -> Maybe Registry -> Maybe O.Onboarding -> Int -> Application
+application service bridge contacts registry onboarding port req respond
  | ["api","host","alive"] <- pathInfo req = do
     result <- try $ do
      validated (localRequest port False (requestHeaders req))
@@ -225,7 +230,7 @@ application service bridge registry onboarding port req respond
      Left (APIError code message) -> respond (jsonResponse code (obj [("error",str message)]))
      Right s -> websocketsOr WS.defaultConnectionOptions {WS.connectionMessageDataSizeLimit=WS.SizeLimit 1024}
       (updatesSocket s) (\_ send -> send (jsonResponse 400 (obj [("error",str "WebSocket upgrade required")]))) req respond
- | otherwise = httpApplication service bridge registry onboarding port req respond
+ | otherwise = httpApplication service bridge contacts registry onboarding port req respond
 
 watchSnapshotFiles :: Service -> IO ()
 watchSnapshotFiles s = do
@@ -256,8 +261,9 @@ updatesSocket s pending = do
  bracket_ (count (+1)) (count (subtract 1)) $ WS.withPingThread conn 25 (pure ()) $
   race_ (send (-1)) (void (WS.receiveDataMessage conn))
 
-httpApplication :: Service -> Bridge -> Maybe Registry -> Maybe O.Onboarding -> Int -> Application
-httpApplication service bridge registry onboarding port req respond = respond =<< respondError (admitted service (requestMethod req /= methodGet) $ do
+httpApplication :: Service -> Bridge -> Contacts -> Maybe Registry -> Maybe O.Onboarding -> Int -> Application
+httpApplication service bridge contacts registry onboarding port req respond =
+ respond =<< respondError (admitted service (requestMethod req /= methodGet) $ do
  let method = TE.decodeUtf8 (requestMethod req)
      path = TE.decodeUtf8 (rawPathInfo req)
      target = requestTarget req
@@ -294,7 +300,17 @@ httpApplication service bridge registry onboarding port req respond = respond =<
    ("POST",["","api","host","relays"]) -> jsonResponse 200 <$> relayChange r data_
    ("POST",["","api","host","local"]) -> jsonResponse 201 <$> registryCreate r data_
    ("POST",["","api","host","pair"]) -> jsonResponse 202 <$> beginPair r data_
+   ("GET",["","api","host","contacts"]) -> jsonResponse 200 <$> contactsView contacts
+   ("POST",["","api","host","contacts","invite"]) -> jsonResponse 201 <$> inviteContact contacts r data_
+   ("POST",["","api","host","contacts","join"]) -> jsonResponse 202 <$> joinContact contacts data_
+   ("POST",["","api","host","contacts",ident,"accept"]) -> jsonResponse 200 <$> acceptContact contacts ident
+   ("POST",["","api","host","contacts",ident,"decline"]) -> jsonResponse 200 <$> declineContact contacts ident
+   ("GET",["","api","host","contacts",ident,"messages"]) -> jsonResponse 200 <$> messagesView contacts ident
+   ("POST",["","api","host","contacts",ident,"messages"]) -> jsonResponse 201 <$> sendText contacts ident data_
    (m,["","api","host","pair",ident]) | m `elem` ["GET","POST"] -> jsonResponse 200 <$> pairing r ident write
+   ("GET",["","api","host","yoke"]) -> jsonResponse (statusCode ok200) <$> yokeStatus r
+   ("POST",["","api","host","yoke",ident]) -> jsonResponse (statusCode ok200) <$> yokeRemote r ident
+   ("POST",["","api","host","yoke",ident,"takeover"]) -> jsonResponse (statusCode accepted202) <$> requestTakeover r ident
    (_,"":"api":"host":"corpora":ident:rest) -> do
     (code,raw,mime) <- registryRoute r ident method ("/"<>T.intercalate "/" rest<>TE.decodeUtf8 (rawQueryString req)) body
     pure (response code raw mime)

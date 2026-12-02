@@ -32,6 +32,9 @@ import Data.Typeable
 import Data.Word (Word64)
 import qualified V00_02_03Files as TypedFiles
 import qualified AppStorage as A
+import Environment (EnvironmentId, EnvironmentRecord(..))
+import Yoke (WriterClaim, environmentKey, mayWrite, writerElsewhere, writerKey)
+import qualified Network.HTTP.Types as H
 import qualified Clock
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUID
@@ -189,7 +192,20 @@ saveState s a v = do
 loadValue :: FromJSON a => Service -> Text -> a -> IO a
 loadValue s key def = A.getValue (serviceStore s) key >>= maybe (pure def) (decodeValue 500)
 saveValue :: ToJSON a => Service -> Text -> a -> IO ()
-saveValue s key = A.putValue (serviceStore s) key . toJSON
+saveValue s key value = do
+ allowed <- mayWrite <$> ownEnvironment s <*> heldWriter s
+ refused <- A.putValueWhere allowed (serviceStore s) key (toJSON value)
+ require (null refused) (H.statusCode H.conflict409) followerMessage
+followerMessage :: Text
+followerMessage = "Another machine is the writer for this corpora. Work there, or wait until this machine takes over."
+ownEnvironment :: Service -> IO (Maybe EnvironmentId)
+ownEnvironment s = fmap environmentId <$> loadValue s environmentKey (Nothing :: Maybe EnvironmentRecord)
+heldWriter :: Service -> IO (Maybe WriterClaim)
+heldWriter s = loadValue s writerKey Nothing
+isFollower :: Service -> IO Bool
+isFollower s = writerElsewhere <$> ownEnvironment s <*> heldWriter s
+guardWriter :: Service -> IO ()
+guardWriter s = isFollower s >>= \following -> require (not following) (H.statusCode H.conflict409) followerMessage
 data ArchiveKey = ArchiveKey Text Text
 
 readArchive :: Service -> ArchiveKey -> IO Value

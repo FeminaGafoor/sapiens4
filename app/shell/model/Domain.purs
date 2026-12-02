@@ -535,6 +535,7 @@ preferences group value =
   ,scope:if group then N.Groups else case D.s "scope" value of
     "groups" -> N.Groups
     "sapis" -> N.Sapis
+    "people" -> N.People
     _ -> N.All
   ,groupView:if group then Just (D.s "selected" value) else if D.s "groupView" value == "" then Nothing else Just (D.s "groupView" value)
   ,drafts:D.objectStrings $ D.get "drafts" value
@@ -658,6 +659,45 @@ attachmentKindName = case _ of
 
 instance encodeAttachmentKind :: EncodeJson AttachmentKind where
   encodeJson = D.text <<< attachmentKindName
+
+data ContactState = ContactInvited | ContactWaiting | ContactPending | ContactAccepted | ContactUnknown
+derive instance eqContactState :: Eq ContactState
+
+contactState :: String -> ContactState
+contactState = case _ of
+  "invited" -> ContactInvited
+  "waiting" -> ContactWaiting
+  "pending" -> ContactPending
+  "accepted" -> ContactAccepted
+  _ -> ContactUnknown
+
+data Author = Mine | Theirs
+derive instance eqAuthor :: Eq Author
+
+type Contact =
+  { id :: String, name :: String, state :: ContactState, welcome :: String, code :: String
+  , invitation :: Maybe Invitation }
+
+contact :: Json -> Contact
+contact value =
+  { id: D.s "id" value
+  , name: D.s "name" value
+  , state: contactState $ D.s "state" value
+  , welcome: D.s "welcome" value
+  , code: D.s "code" value
+  , invitation: if D.valid $ D.get "invitation" value then Just (invitation $ D.get "invitation" value) else Nothing
+  }
+
+type DirectMessage = { id :: String, author :: Author, text :: String }
+
+directMessage :: Json -> DirectMessage
+directMessage value =
+  { id: D.s "id" value
+  , author: case D.s "author" value of
+      "me" -> Mine
+      _ -> Theirs
+  , text: D.s "text" value
+  }
 
 data LifecycleIntent = PauseCorpora | ActivateCorpora
 derive instance eqLifecycleIntent :: Eq LifecycleIntent

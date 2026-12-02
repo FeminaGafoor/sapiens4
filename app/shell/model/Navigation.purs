@@ -27,7 +27,7 @@ data Activity = Chat ChatView | Work WorkView Period | Updates
 
 derive instance eqActivity :: Eq Activity
 
-data Scope = All | Sapis | Groups
+data Scope = All | Sapis | Groups | People
 
 derive instance eqScope :: Eq Scope
 
@@ -111,6 +111,7 @@ scopeId = case _ of
   All -> "all"
   Sapis -> "sapis"
   Groups -> "groups"
+  People -> "people"
 
 panel :: Activity -> String
 panel = case _ of

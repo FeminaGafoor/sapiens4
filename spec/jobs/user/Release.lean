@@ -64,10 +64,13 @@ def shareHistoryWithoutDeviceKeys : IO Unit := IO.FS.withTempDir fun directory =
       requireThat "history repeated writes before the cursor" (rest.all (· > 1))
       requireThat "history shared a device-only key" ((whole.compress.splitOn "local/").length == 1)
 
-private def catchUp (url : String) (directory : FilePath) : IO Json := do
+private def catchUpOutput (url : String) (directory : FilePath) : IO IO.Process.Output := do
   let root ← repoRoot
   let command := #["yoke", "catch-up", "--from", url, "--data-dir", directory.toString]
-  let output ← IO.Process.output {cmd := (binary root "sapiens4").toString, args := command, cwd := root}
+  IO.Process.output {cmd := (binary root "sapiens4").toString, args := command, cwd := root}
+
+private def catchUp (url : String) (directory : FilePath) : IO Json := do
+  let output ← catchUpOutput url directory
   unless output.exitCode == 0 do throw <| IO.userError s!"catch-up failed: {output.stdout}{output.stderr}"
   IO.ofExcept <| Json.parse output.stdout.trimAscii.toString
 
@@ -110,6 +113,36 @@ private def toolBody (reply : Json) : Except String Json := do
   fieldsMatch result (json% {isError: false})
   let content ← result.getObjValAs? (Array Json) "content"
   Json.parse (← stringField (← replyAt content 0) "text")
+
+def handOverWriterWithoutEchoes : IO Unit := IO.FS.withTempDir fun first => IO.FS.withTempDir fun second => do
+  let (firstPlace, reviewer, copied) ← withCryptoHost first fun host => do
+    let reviewer ← host.agent "Reviewer"
+    let copied ← catchUp host.url second
+    let named ← environmentOf host
+    return (named, reviewer, copied)
+  let (secondPlace, claim, planner, back) ← withCryptoHost second fun host => do
+    let named ← environmentOf host
+    let claim ← host.api "POST" "/api/yoke/claim" (Json.mkObj [])
+    let planner ← host.agent "Planner"
+    let back ← catchUp host.url first
+    return (named, claim, planner, back)
+  let (state, refused) ← withCryptoHost first fun host => do
+    let state ← host.state
+    let refused ← catchUpOutput host.url second
+    return (state, refused)
+  IO.ofExcept do
+    requireThat "two machines shared one environment" (firstPlace != secondPlace)
+    requireThat "first catch-up copied nothing" ((← copied.getObjValAs? Nat "applied") > 0)
+    requireThat "claim named another machine" ((← stringField claim "environment") == secondPlace)
+    requireThat "claim did not start the first term" ((← claim.getObjValAs? Nat "term") == 1)
+    requireThat "catch-up followed the old writer" ((← stringField back "source") == secondPlace)
+    requireThat "catch-up copied none of the new writer's work" ((← back.getObjValAs? Nat "applied") > 0)
+    requireThat "catch-up replayed this machine's own writes" ((← back.getObjValAs? Nat "skipped") > 0)
+    let agents ← state.getObjVal? "agents"
+    fieldsMatch (← uniqueRecord agents "id" (toJson reviewer)) (json% {name: "Reviewer"})
+    fieldsMatch (← uniqueRecord agents "id" (toJson planner)) (json% {name: "Planner"})
+    requireThat "old writer could still feed the new one" (refused.exitCode != 0)
+    requireThat "refusal was not explained" ((refused.stdout.splitOn "no longer the writer").length > 1)
 
 def completeWorkThroughMcp : IO Unit := IO.FS.withTempDir fun directory => do
   withHost directory fun host => do
