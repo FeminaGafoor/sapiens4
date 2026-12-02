@@ -199,17 +199,20 @@ def Desktop.pressControl (desktop : Desktop) (control : Element) (label : Access
     desktop.perform (.press control.path control.description)
   catch error => throw <| IO.userError s!"Press {textWord label}: {error}"
 
+private def Desktop.keyControl (desktop : Desktop) (control : Element) (label : AccessibleText) (key : Key) : IO Unit := do
+  desktop.perform (.focus control.path)
+  discard <| untilSome s!"focus on {textWord label}" do
+    let focused ← desktop.find .focused
+    return if focused.any (·.path == control.path) then some () else none
+  desktop.perform (.key key)
+
 def Desktop.clickButton (desktop : Desktop) (label : AccessibleText) : IO Unit := do
-  desktop.pressControl (← desktop.button label) label
+  let control ← desktop.button label
+  if control.pressable then desktop.pressControl control label else desktop.keyControl control label .space
 
 def Desktop.activate (desktop : Desktop) (control : Element) (label : AccessibleText) (key : Key) : IO Unit :=
   match DesktopPlatform.current, control.pressable with
-  | .linux, _ | _, false => do
-    desktop.perform (.focus control.path)
-    discard <| untilSome s!"focus on {textWord label}" do
-      let focused ← desktop.find .focused
-      return if focused.any (·.path == control.path) then some () else none
-    desktop.perform (.key key)
+  | .linux, _ | _, false => desktop.keyControl control label key
   | _, true => desktop.pressControl control label
 
 def withDesktopConfig (use : FilePath → IO α) : IO α := do
