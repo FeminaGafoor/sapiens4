@@ -8,14 +8,14 @@ def preserveBrowserApplicationBehavior : IO Unit := IO.FS.withTempDir fun direct
     let check := fun (operation : String) => do
       IO.ofExcept <| requireThat operation ((← browser (json% {operation: $(operation)})) == toJson true)
     let activate := fun (control : Element) (label : String) (key : Key) => do
-      match DesktopPlatform.current with
-      | .linux =>
+      match DesktopPlatform.current, control.pressable with
+      | .linux, _ | _, false =>
         desktop.perform (.focus control.path)
         discard <| untilSome s!"focus on {label}" do
           let focused ← desktop.find .focused
           return if focused.any (·.path == control.path) then some () else none
         desktop.perform (.key key)
-      | _ => desktop.pressControl control (.mk label)
+      | _, true => desktop.pressControl control (.mk label)
     let click := fun label => do activate (← desktop.button (.mk label)) label .space
     check "verify"
     check "application"

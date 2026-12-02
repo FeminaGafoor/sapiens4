@@ -58,6 +58,7 @@ structure Element where
   value : Option AccessibleText := none
   enabled : Bool := true
   focused : Bool := false
+  pressable : Bool := false
   deriving BEq, Repr
 
 def Element.hasRole (element : Element) (roles : List Role) : Bool :=

@@ -33,7 +33,7 @@ private def withField (element : Element) (token : String) : Except String Eleme
     else return { element with value := some (← literal text) }
   | 'i' :: 'd' :: '=' :: _ => return element
   | '[' :: flags => return flagged element ((String.ofList flags.dropLast).splitOn ",")
-  | '{' :: _ => return element
+  | '{' :: actions => return { element with pressable := ((String.ofList actions.dropLast).splitOn ",").contains "press" }
   | '@' :: _ => return element
   | _ => throw s!"Unknown accessibility outline field: {token}"
 
@@ -60,6 +60,8 @@ private def parseOutline (output : String) : Except String Outline :=
     "[focused] {press,show-menu,scroll-to} @319.0,70.0,183.0,36.0")).toOption.map (·.value) ==
   some (some (.mk "{\"id\":1} a"))
 #guard (parseElement "0.4.1 entry \"Fixture request\" [focused]").toOption.map (·.focused) == some true
+#guard (parseElement "0.5 hyperlink \"Privacy Policy\" {press,show-menu}").toOption.map (·.pressable) == some true
+#guard (parseElement "0.6 checkbox \"Accept terms\" {show-menu,scroll-to}").toOption.map (·.pressable) == some false
 #guard (parseElement "0.2 push-button \"Mute\" desc=\"Mute tab\" [disabled,selected]").toOption.map
   (fun element => (element.description, element.enabled)) == some (some (.mk "Mute tab"), false)
 #guard (parseElement "0.3 entry \"Password\" value=<redacted>").toOption.map (·.value) == some none
