@@ -134,11 +134,17 @@ structure Desktop where
   driver : FilePath
   pid : UInt32
 
+private def codePoints (text : String) : String :=
+  "(-join [char[]]@(" ++ ",".intercalate (text.toList.map (toString ·.toNat)) ++ "))"
+
 private def Desktop.run (desktop : Desktop) (command : String) (args : Array String) (pulses : Nat) :
     IO (Except Refusal String) := do
-  let child ← IO.Process.spawn {
-    cmd := desktop.driver.toString, args := #[command, "--pid", toString desktop.pid] ++ args
-    stdin := .null, stdout := .piped, stderr := .piped }
+  let words : Array String := #[command, "--pid", toString desktop.pid] ++ args
+  let (cmd, args) := if Platform.isWindows && words.any (·.toList.any (·.toNat > 127)) then
+      ("powershell", #["-NoProfile", "-NonInteractive", "-Command",
+        s!"& {codePoints desktop.driver.toString} {" ".intercalate (words.toList.map codePoints)}; exit $LASTEXITCODE"])
+    else (desktop.driver.toString, words)
+  let child ← IO.Process.spawn { cmd, args, stdin := .null, stdout := .piped, stderr := .piped }
   let stdout ← IO.asTask child.stdout.readToEnd .dedicated
   let stderr ← IO.asTask child.stderr.readToEnd .dedicated
   let exited ← IO.asTask child.wait .dedicated
