@@ -99,14 +99,21 @@ private def pathWord : ElementPath → String
 private def textWord : AccessibleText → String
   | .mk text => text
 
-private def Action.arguments : Action → String × Array String
-  | .activate => ("activate", #[])
-  | .focus path => ("focus", #["--path", pathWord path])
-  | .press path none => ("press", #["--path", pathWord path])
-  | .press path (some description) => ("press", #["--path", pathWord path, "--expect-description", textWord description])
-  | .key chord => ("key", #["--key", chord.word])
-  | .submit path draft => ("key", #["--key", "return", "--target-path", pathWord path, "--require-value", textWord draft])
-  | .input path draft => ("input", #["--path", pathWord path, "--text", textWord draft])
+private structure Invocation where
+  command : String
+  args : Array String
+  text : Option AccessibleText := none
+
+private def Action.invocation : Action → Invocation
+  | .activate => { command := "activate", args := #[] }
+  | .focus path => { command := "focus", args := #["--path", pathWord path] }
+  | .press path none => { command := "press", args := #["--path", pathWord path] }
+  | .press path (some description) =>
+    { command := "press", args := #["--path", pathWord path, "--expect-description", textWord description] }
+  | .key chord => { command := "key", args := #["--key", chord.word] }
+  | .submit path draft =>
+    { command := "key", args := #["--key", "return", "--target-path", pathWord path, "--require-value", textWord draft] }
+  | .input path draft => { command := "input", args := #["--path", pathWord path], text := some draft }
 
 private def Action.pulses : Action → Nat
   | .input _ draft =>
@@ -134,17 +141,19 @@ structure Desktop where
   driver : FilePath
   pid : UInt32
 
-private def codePoints (text : String) : String :=
-  "(-join [char[]]@(" ++ ",".intercalate (text.toList.map (toString ·.toNat)) ++ "))"
+private def withTextFile : Option AccessibleText → (Array String → IO α) → IO α
+  | none, use => use #[]
+  | some text, use => IO.FS.withTempDir fun directory => do
+    let file := directory / "text.txt"
+    IO.FS.writeBinFile file (textWord text).toUTF8
+    use #["--text-file", file.toString]
 
-private def Desktop.run (desktop : Desktop) (command : String) (args : Array String) (pulses : Nat) :
-    IO (Except Refusal String) := do
-  let words : Array String := #[command, "--pid", toString desktop.pid] ++ args
-  let (cmd, args) := if Platform.isWindows && words.any (·.toList.any (·.toNat > 127)) then
-      ("powershell", #["-NoProfile", "-NonInteractive", "-Command",
-        s!"& {codePoints desktop.driver.toString} {" ".intercalate (words.toList.map codePoints)}; exit $LASTEXITCODE"])
-    else (desktop.driver.toString, words)
-  let child ← IO.Process.spawn { cmd, args, stdin := .null, stdout := .piped, stderr := .piped }
+private def Desktop.run (desktop : Desktop) (invocation : Invocation) (pulses : Nat) :
+    IO (Except Refusal String) := withTextFile invocation.text fun text => do
+  let command := invocation.command
+  let child ← IO.Process.spawn {
+    cmd := desktop.driver.toString, args := #[command, "--pid", toString desktop.pid] ++ invocation.args ++ text
+    stdin := .null, stdout := .piped, stderr := .piped }
   let stdout ← IO.asTask child.stdout.readToEnd .dedicated
   let stderr ← IO.asTask child.stderr.readToEnd .dedicated
   let exited ← IO.asTask child.wait .dedicated
@@ -165,13 +174,13 @@ private def Desktop.run (desktop : Desktop) (command : String) (args : Array Str
       discard <| IO.ofExcept (← IO.wait exited)
 
 def Desktop.perform (desktop : Desktop) (action : Action) : IO Unit := do
-  let (command, args) := action.arguments
-  match ← desktop.run command args action.pulses with
+  let invocation := action.invocation
+  match ← desktop.run invocation action.pulses with
   | .ok response => IO.ofExcept <| fieldsMatch (← IO.ofExcept <| Json.parse response) action.receipt
-  | .error refusal => throw <| refusal.failure command
+  | .error refusal => throw <| refusal.failure invocation.command
 
 private def Desktop.observe (desktop : Desktop) (query : Query) : IO (Option (List Element)) := do
-  match ← desktop.run "find" (query.arguments ++ #["--depth", "50", "--limit", "10000"]) 40 with
+  match ← desktop.run { command := "find", args := query.arguments ++ #["--depth", "50", "--limit", "10000"] } 40 with
   | .ok output =>
     match ← IO.ofExcept <| parseOutline output with
     | .complete elements => return some elements
