@@ -1,0 +1,97 @@
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+module Memo where
+
+import Crypto.Hash.SHA256 (hash)
+import Numeric (showHex)
+import Control.Exception
+import Control.Monad
+import Data.Aeson hiding (pairs)
+import qualified Data.ByteString as BS
+import Data.Char
+import qualified Data.Map.Strict as M
+import Text.HTML.TagSoup (Tag(..),parseTags,renderTags)
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import System.Directory
+import System.FilePath
+import Types
+import Html (escape)
+import NoteTemplate (Owner(..), renderMemo)
+
+validate :: FilePath -> FilePath -> IO ()
+validate root p = do
+ link <- pathIsSymbolicLink p `catch` (\(_ :: IOException) -> pure False)
+ resolved <- canonicalizePath p
+ exists <- doesPathExist p
+ file <- doesFileExist p
+ require (not link && takeDirectory resolved == root && (not exists || file)) 409 (T.pack (takeFileName p) <> " must be a regular file inside this Sapi workspace")
+ensureMemo :: FilePath -> Text -> Text -> IO ()
+ensureMemo root name purpose = do
+ let p = root </> "Notes.html"
+ exists <- doesPathExist p
+ link <- pathIsSymbolicLink p `catch` (\(_ :: IOException) -> pure False)
+ unless (exists || link) $ do
+  createDirectoryIfMissing True root
+  writeText p (renderMemo (Owner name purpose) "notes: []")
+
+memoMetadata :: FilePath -> IO Value
+memoMetadata root = work `catch` (\(APIError _ e) -> pure (obj [("path",str (T.pack p)),("error",str e),("revision",str "invalid")]))
+ where
+ p = root </> "Notes.html"
+ work = do
+  validate root p
+  exists <- doesFileExist p
+  modified <- if exists then Just <$> getModificationTime p else pure Nothing
+  size <- if exists then getFileSize p else pure 0
+  let historyPath=root </> "Notes.history.json"
+  historyExists <- doesFileExist historyPath
+  historyLink <- pathIsSymbolicLink historyPath `catch` (\(_::IOException) -> pure False)
+  history <- if exists && historyExists && not historyLink then readJSON historyPath empty `catch` (\(_::IOException) -> pure empty) else pure empty
+  digest <- if exists && has history "sha256" then T.pack . concatMap (\b -> let value=showHex b "" in if length value==1 then '0':value else value) . BS.unpack . hash <$> BS.readFile p else pure ""
+  let historyText field=case get history field of String t->str t; _->Null
+  pure $ obj [("path",str (T.pack p)),("workspace",str (T.pack root)),("revision",str (maybe "missing" (\t -> timestamp t <> ":" <> T.pack (show size)) modified)),("modified_at",maybe Null (str . timestamp) modified),("created_at",historyText "created_at"),("created_by",historyText "created_by"),("modified_by",if exists && has history "sha256" && at history "sha256"==digest then historyText "modified_by" else Null)]
+validateMemoMedia :: Text -> IO ()
+validateMemoMedia content = do
+ let embedded (TagOpen name attrs) = T.toLower name `elem` ["img","picture","svg","audio","video","source","object","embed","iframe"]
+        || any (T.isInfixOf "data:" . T.toLower . T.filter (not . isSpace) . snd) attrs
+     embedded (TagText value) = "url(" `T.isInfixOf` lower && "data:image/" `T.isInfixOf` lower
+      where lower = T.toLower value
+     embedded _ = False
+ require (not (any embedded (parseTags content))) 409 "Keep media in separate files and link to them from Notes.html."
+
+readMemo :: FilePath -> IO Value
+readMemo root = do
+ let p = root </> "Notes.html"
+ validate root p
+ exists <- doesFileExist p
+ require exists 409 "Notes.html is missing; check the original Notes file before recreating it."
+ raw <- BS.readFile p
+ content <- either (const (failure 409 "Notes.html must contain UTF-8 text")) pure (TE.decodeUtf8' raw)
+ validateMemoMedia content
+ metadata <- memoMetadata root
+ pure $ obj [("path",str (T.pack p)),("content",str content),("metadata",metadata)]
+memoContext :: FilePath -> IO Value
+memoContext root = work `catch` (\(APIError _ e) -> pure (obj [("path",str (T.pack (root </> "Notes.html"))),("error",str e)]))
+ where
+ work = do
+  memo <- readMemo root
+  validated (projectMemo memo)
+
+projectMemo :: Value -> Validation Value
+projectMemo memo = do
+ let append capture value sections=case capture of Just name | name `elem` ["about","map"]->M.insertWith (flip (<>)) name value sections; _->sections
+     step (sections,capture,order) tag=case tag of
+      TagOpen name attributes ->
+       let section=T.toLower name=="section"
+           identity=lookup "id" [(T.toLower key,value) | (key,value)<-attributes]
+           next=if section && identity `elem` map Just ["about","map","content"] then identity else capture
+           saved=if section && identity `elem` map Just ["about","map","content"] then maybe sections (\key -> M.insert key "" sections) identity else sections
+       in (append next (renderTags [tag]) saved,next,if section then order++[identity] else order)
+      TagClose name -> (append capture (renderTags [TagClose (T.toLower name)]) sections,if T.toLower name=="section" then Nothing else capture,order)
+      TagText value -> (append capture (escape value) sections,capture,order)
+      _ -> (sections,capture,order)
+     (sections,_,order)=foldl step (M.empty,Nothing,[]) (parseTags (at memo "content") :: [Tag Text])
+ check (order==map Just ["about","map","content"]) 409 "Notes.html requires sections with ids about, map, and content."
+ pure $ obj (("path",get memo "path"):[(key,if T.length value<=12000 then str value else Null) | (key,value)<-M.toList sections,key/="content"])

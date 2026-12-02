@@ -1,0 +1,14 @@
+{
+  "telemetry": "https://telemetry.sapiens4.ai",
+  "releases": {
+    "latest": "https://api.github.com/repos/sapiens4ai/sapiens4-alpha/releases/latest",
+    "downloads": "https://github.com/sapiens4ai/sapiens4-alpha/releases/download"
+  },
+  "webview2": "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+  "whisper": "http://127.0.0.1:8178",
+  "guides": {"relay": "https://github.com/sapiens4ai/sapiens4-alpha/blob/main/docs/remote.md"},
+  "relays": [
+    {"id": "sapiens-beta", "name": "Sapiens4 beta", "origin": "https://remote-relay.sapiens4.ai", "available": true},
+    {"id": "utana-beta", "name": "Utana beta", "origin": "https://remote-relay.utana.group", "available": false}
+  ]
+}

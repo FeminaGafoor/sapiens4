@@ -1,0 +1,8 @@
+[submodule "blindly4"]
+	path = submodules/blindly4
+	url = https://github.com/sapiens4ai/blindly4.git
+	branch = main
+[submodule "submodules/append4"]
+	path = submodules/append4
+	url = https://github.com/sapiens4ai/append4.git
+	branch = main

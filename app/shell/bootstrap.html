@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-setup="true">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Sapiens4</title>
+<link rel="stylesheet" href="../theme/styles.css">
+<link rel="stylesheet" href="../theme/live.css">
+<link rel="stylesheet" href="../theme/sapi-theme.css">
+<style>
+html,body{margin:0;min-height:100%;background:var(--sapi-bg)}
+body{min-height:100vh;display:flex;align-items:stretch;justify-content:center}
+main{box-sizing:border-box;width:min(100%,540px);height:100dvh;min-height:0;padding:24px 30px;display:flex;flex-direction:column}
+main[hidden]{display:none}
+.setup-stage{flex:1;display:flex;flex-direction:column;padding:clamp(25px,6vh,55px) 0 24px;min-height:0;overflow:auto}
+h1{font:600 27px/1.2 var(--sapi-font);letter-spacing:-.8px;margin:0 0 10px}
+p{color:var(--sapi-muted);font-size:13px;line-height:1.6;margin:0 0 18px}
+.setup-intro{max-width:410px}
+.setup-bootstrap .setup-footer{min-height:52px}
+.setup-choice-symbol{display:grid;place-items:center;width:30px;height:30px;flex:none;border-radius:7px;background:var(--sapi-pink-tint);font-size:18px;font-weight:500}
+.setup-choice-copy small{line-height:1.4}
+.setup-choice-arrow{color:var(--sapi-muted);font-size:21px}
+.setup-note{font-size:11px;margin:0;color:var(--sapi-muted)}
+.terms-consent label{align-items:flex-start}
+.terms-consent input{flex:none;margin-top:3px}
+.terms-consent a{color:var(--sapi-ink);text-underline-offset:2px}
+.terms-consent .telemetry-info{font-size:17px;line-height:1;cursor:help}
+.terms-consent .telemetry-tooltip{display:none}
+.terms-consent .telemetry-info:hover .telemetry-tooltip,.terms-consent .telemetry-info:focus-within .telemetry-tooltip{display:block}
+#error{color:var(--sapi-ink);white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:10px 0 0}
+#error:empty{display:none}
+@media(max-height:440px){main{padding-top:14px;padding-bottom:14px}.setup-stage{padding:10px 0}h1{font-size:24px}}
+@media(max-width:400px){main{padding:18px}}
+</style>
+<script src="../../.build/web/theme.js"></script>
+</head>
+<body class="sapi-workspace setup-bootstrap">
+<main hidden>
+<header class="setup-header">
+  <div class="setup-wordmark"><picture aria-hidden="true"><source media="(prefers-color-scheme: dark)" srcset="favicon-dark.svg"><img class="setup-mark" src="favicon.svg" alt=""></picture><span>Sapiens4</span></div>
+  <span class="setup-kicker">SETUP</span>
+</header>
+<div class="setup-stage">
+  <section id="welcome">
+    <h1>Meet your Sapis.</h1>
+    <p class="setup-intro">Your own team of AI coworkers. Think together, make things, and get work done on your computer.</p>
+    <div class="setup-choice-list">
+      <button type="button" class="setup-choice" aria-label="Start fresh" aria-pressed="true" id="storage-new" disabled>
+        <span class="setup-choice-symbol" aria-hidden="true">+</span>
+        <span class="setup-choice-copy"><strong>Start fresh</strong><small>Use the default location for your Sapiens data.</small></span>
+        <span class="setup-choice-arrow" aria-hidden="true">›</span>
+      </button>
+      <div class="setup-storage-option" id="storage-existing" data-change="false">
+        <button type="button" class="setup-choice" aria-label="Use another folder" aria-describedby="storage-directory" aria-pressed="false" id="storage-pick" disabled>
+          <span class="setup-choice-symbol" aria-hidden="true">↗</span>
+          <span class="setup-choice-copy"><strong>Use another folder</strong><small id="storage-directory">Open existing data or start in an empty folder.</small></span>
+          <span class="setup-choice-arrow" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="setup-storage-change" id="storage-change" aria-label="Choose another folder" disabled hidden>Change</button>
+      </div>
+    </div>
+    <p class="setup-note">Upgrading from an earlier launcher? Choose the folder that contains corpora-identity.json.</p>
+    <div class="telemetry-consent terms-consent">
+      <label><input id="terms-consent" type="checkbox"><span>I agree to the <a href="terms-of-service.html" target="_blank" rel="noopener" id="terms-link">Terms of Service</a> and <a href="privacy-policy.html" target="_blank" rel="noopener" id="privacy-link">Privacy Policy</a>.</span></label>
+      <span class="telemetry-info" tabindex="0" aria-label="About the terms" aria-describedby="terms-tooltip">ⓘ<span id="terms-tooltip" class="telemetry-tooltip" role="tooltip">By continuing, you agree to Sapiens' Terms of Service and acknowledge its Privacy Policy.<br><br>Sapiens may collect limited usage data to improve the app, maintain reliability, and enhance your experience.</span></span>
+    </div>
+    <p id="error" role="alert"></p>
+  </section>
+</div>
+<footer class="setup-footer">
+  <button class="button primary" id="get-started" type="button" disabled>Continue</button>
+</footer>
+</main>
+<script src="../../.build/web/setup.js"></script>
+</body>
+</html>

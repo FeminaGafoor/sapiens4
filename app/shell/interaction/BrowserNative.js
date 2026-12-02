@@ -1,0 +1,185 @@
+export const nativeBridge = () => window.webkit?.messageHandlers?.browser || window.chrome?.webview;
+export const postNative = bridge => value => () => bridge.postMessage(value);
+export const maxTouchPoints = () => navigator.maxTouchPoints;
+export const standalone = () => navigator.standalone === true;
+export const orientationType = () => screen.orientation?.type;
+export const secureContext = () => isSecureContext;
+export const topFrame = () => window.top === window;
+export const matchMedia = query => () => window.matchMedia(query);
+export const mediaMatches = media => () => media.matches;
+export const mediaTarget = media => media;
+export const visualViewport = () => window.visualViewport;
+export const viewportTarget = viewport => viewport;
+export const viewportHeight = viewport => () => viewport.height;
+export const viewportScale = viewport => () => viewport.scale;
+export const callback = name => emit => () => {
+  const fn = value => emit(value)();
+  window[name] = fn;
+  return () => {
+    if (window[name] === fn) delete window[name];
+  };
+};
+export const callback2 = name => action => () => {
+  window[name] = (a, b) => action(a)(b)();
+};
+export const callbackResult = name => fn => () => {
+  window[name] = value => fn(value)();
+};
+export const composedPath = event => () => event.composedPath();
+export const reason = event => event.reason;
+export const dataset = node => () => ({...node.dataset});
+export const computedStyle = node => name => () => getComputedStyle(node).getPropertyValue(name);
+export const setInlineStyle = node => name => value => () => node.style.setProperty(name, value);
+export const domException = error => error instanceof DOMException;
+export const observeStorage = notify => () => {
+  const set = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    set.call(this, key, value);
+    if (this === localStorage) notify(String(key))(String(value))();
+  };
+};
+export const sameSocket = a => b => a === b;
+export const fetchWith = url => init => () => fetch(url, init);
+export const timeoutSignal = milliseconds => () => AbortSignal.timeout(milliseconds);
+export const now = () => Date.now();
+export const uuid = () => crypto.randomUUID();
+export const parseURL = base => value => {
+  try {
+    const u = new URL(value, base || undefined);
+    return {href: u.href, origin: u.origin, protocol: u.protocol, host: u.hostname, path: u.pathname,
+      search: u.search, hash: u.hash, username: u.username, password: u.password};
+  } catch (error) {
+    if (error instanceof TypeError) return null;
+    throw error;
+  }
+};
+export const encodeURI = encodeURIComponent;
+export const decodeURI = value => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+const bytes = s =>
+  typeof s === 'string' ? Uint8Array.from(atob(s), c => c.charCodeAt(0)) : Uint8Array.from(Object.values(s));
+const b64 = b => btoa(Array.from(b, x => String.fromCharCode(x)).join(''));
+export const base64Encode = value => b64(new TextEncoder().encode(value));
+export const base64Decode = value => {
+  try {
+    return new TextDecoder().decode(bytes(value));
+  } catch (error) {
+    if (error instanceof DOMException) return null;
+    throw error;
+  }
+};
+export const byteKey = value => typeof value === 'string' ? value : b64(bytes(value));
+export const byteLength = value => {
+  try {
+    return bytes(value).length;
+  } catch {
+    return -1;
+  }
+};
+export const digestImpl = algorithm => parts => async () => {
+  const chunks = parts.map(bytes);
+  const data = new Uint8Array(chunks.reduce((n, b) => n + b.length, 0));
+  let cursor = 0;
+  for (const chunk of chunks) {
+    data.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  return Array.from(new Uint8Array(await crypto.subtle.digest(algorithm, data)));
+};
+export const startHostCrypto = () => SapiensCrypto.startHost();
+export const parseTime = value => {
+  const n = Date.parse(value);
+  return Number.isFinite(n) ? n : 0;
+};
+export const formatDate = locale => options => value => {
+  const d = new Date(value);
+  return Number.isFinite(d.getTime()) ? d.toLocaleString(locale || undefined, options) : '';
+};
+export const timestamp = value => new Date(value).toISOString();
+export const canvasQR = image => width => height => () => {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', {willReadFrequently: true});
+  context.drawImage(image, 0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height).data;
+  return RemoteVendor.jsQR(pixels, width, height)?.data || '';
+};
+export const loadImage = source => async () => {
+  const image = new Image();
+  image.src = source;
+  await image.decode();
+  return image;
+};
+export const imageSize = image => ({width: image.naturalWidth, height: image.naturalHeight});
+export const videoImage = selector => () => {
+  const video = document.querySelector(selector);
+  return video?.readyState >= 2 && video.videoWidth ? video : null;
+};
+export const videoSize = video => ({width: video.videoWidth, height: video.videoHeight});
+export const getCamera = constraints => () => navigator.mediaDevices.getUserMedia(constraints);
+export const attachCamera = selector => stream => async () => {
+  const video = document.querySelector(selector);
+  video.srcObject = stream;
+  await video.play();
+};
+export const cameraStop = stream => () => stream.getTracks().forEach(t => t.stop());
+export const qrImageImpl = text => options => () => RemoteVendor.QRCode.toDataURL(text, options);
+export const registerWorker = path => async () => {
+  if ('serviceWorker' in navigator) await navigator.serviceWorker.register(path);
+};
+export const workerInstall = name => action => () => self.addEventListener(name, e => e.waitUntil(action({})()));
+export const workerFetch = eligible => action => () => self.addEventListener('fetch', e => {
+  const u = new URL(e.request.url);
+  const r = {method: e.request.method, origin: u.origin, localOrigin: location.origin, url: e.request.url,
+    path: u.pathname, mode: e.request.mode};
+  if (eligible(r)) e.respondWith(action(r)());
+});
+export const cacheAll = key => urls => async () => {
+  const c = await caches.open(key);
+  await c.addAll(urls);
+};
+export const cacheKeys = () => caches.keys();
+export const cacheDelete = key => async () => {
+  await caches.delete(key);
+};
+export const cachedResponse = key => url => ignoreSearch => async () => {
+  const cache = await caches.open(key);
+  return (await cache.match(url, {ignoreSearch})) || null;
+};
+export const fetchResponse = url => () => fetch(url);
+export const activateWorker = () => self.skipWaiting();
+export const registration = async () => (await navigator.serviceWorker?.getRegistration()) || null;
+export const registrationUpdate = value => () => value.update();
+export const registrationWorkers = value => [value.installing, value.waiting, value.active];
+export const workerState = worker => () => worker.state;
+export const workerStateChange = worker => action => () => {
+  worker.addEventListener('statechange', action);
+  return () => worker.removeEventListener('statechange', action);
+};
+let installEvent = null;
+export const keepInstallEvent = event => () => {
+  installEvent = event;
+};
+export const takeInstallEvent = () => {
+  const event = installEvent;
+  installEvent = null;
+  return event;
+};
+export const promptInstall = event => async () => {
+  await event.prompt();
+};
+export const markupNodes = source => {
+  const template = document.createElement('template');
+  template.innerHTML = source;
+  return Array.from(template.content.childNodes);
+};
+export const nodeText = node => node.textContent || '';
+export const nodeAttrs = node => Object.fromEntries(Array.from(node.attributes, a => [a.name, a.value]));
+export const nodeChildren = node => Array.from(node.childNodes);
+export const nodeSource = node => node.outerHTML;

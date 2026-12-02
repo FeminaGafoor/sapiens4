@@ -1,0 +1,39 @@
+package:
+  name: sapiens-browser-bindings
+  dependencies:
+    - aff
+    - control
+    - either
+    - parallel
+    - halogen-subscriptions
+    - aff-promise
+    - argonaut
+    - arrays
+    - effect
+    - exceptions
+    - foldable-traversable
+    - foreign-object
+    - halogen
+    - integers
+    - maybe
+    - numbers
+    - nullable
+    - ordered-collections
+    - prelude
+    - refs
+    - strings
+    - tailrec
+    - tuples
+    - js-promise-aff
+    - web-clipboard
+    - web-dom
+    - web-events
+    - web-fetch
+    - web-file
+    - web-html
+    - web-socket
+    - web-storage
+    - web-uievents
+workspace:
+  packageSet:
+    registry: 81.11.0

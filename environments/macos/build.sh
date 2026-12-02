@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+version=${1:-0.1.0}
+output=${2:-.build/macos}
+export MACOSX_DEPLOYMENT_TARGET=13.0
+if [ "${3:-}" = --release ]; then
+  npm install --package-lock=false --include=dev --prefix build/dependencies
+  rm -rf .build/web
+fi
+runghc build/Build.hs
+runghc build/Blindly4.hs
+shift "$(( $# < 2 ? $# : 2 ))"
+runghc -XOverloadedStrings -XTupleSections -icorpora/host build/Package.hs macos "$version" "$output" "$@"
