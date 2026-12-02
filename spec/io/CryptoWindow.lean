@@ -53,7 +53,7 @@ def withBrowserFixture (host : Host) (use : Desktop → CryptoWindow → IO α) 
     let browser ← testBrowser
     withWindow browser #["--user-data-dir=" ++ profile.toString, "--no-first-run",
       "--no-default-browser-check", "--disable-background-networking", "--disable-extensions",
-      "--force-renderer-accessibility", "--app=" ++ host.url ++ "/workspace/#spec"] #[] fun desktop => do
+      "--force-renderer-accessibility", "--disable-backgrounding-occluded-windows", "--app=" ++ host.url ++ "/workspace/#spec"] #[] fun desktop => do
       discard <| desktop.fixtureField .request
       discard <| untilSome "crypto connection" do
         return if (← host.api "GET" "/api/host/crypto").getObjValD "connected" == toJson true then some () else none
