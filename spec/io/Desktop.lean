@@ -99,10 +99,14 @@ private def pathWord : ElementPath → String
 private def textWord : AccessibleText → String
   | .mk text => text
 
+private structure TextArgument where
+  option : String
+  text : AccessibleText
+
 private structure Invocation where
   command : String
   args : Array String
-  text : Option AccessibleText := none
+  text : Option TextArgument := none
 
 private def Action.invocation : Action → Invocation
   | .activate => { command := "activate", args := #[] }
@@ -112,8 +116,8 @@ private def Action.invocation : Action → Invocation
     { command := "press", args := #["--path", pathWord path, "--expect-description", textWord description] }
   | .key chord => { command := "key", args := #["--key", chord.word] }
   | .submit path draft =>
-    { command := "key", args := #["--key", "return", "--target-path", pathWord path, "--require-value", textWord draft] }
-  | .input path draft => { command := "input", args := #["--path", pathWord path], text := some draft }
+    { command := "key", args := #["--key", "return", "--target-path", pathWord path], text := some ⟨"--require-value-file", draft⟩ }
+  | .input path draft => { command := "input", args := #["--path", pathWord path], text := some ⟨"--text-file", draft⟩ }
 
 private def Action.pulses : Action → Nat
   | .input _ draft =>
@@ -141,12 +145,12 @@ structure Desktop where
   driver : FilePath
   pid : UInt32
 
-private def withTextFile : Option AccessibleText → (Array String → IO α) → IO α
+private def withTextFile : Option TextArgument → (Array String → IO α) → IO α
   | none, use => use #[]
-  | some text, use => IO.FS.withTempDir fun directory => do
+  | some argument, use => IO.FS.withTempDir fun directory => do
     let file := directory / "text.txt"
-    IO.FS.writeBinFile file (textWord text).toUTF8
-    use #["--text-file", file.toString]
+    IO.FS.writeBinFile file (textWord argument.text).toUTF8
+    use #[argument.option, file.toString]
 
 private def Desktop.run (desktop : Desktop) (invocation : Invocation) (pulses : Nat) :
     IO (Except Refusal String) := withTextFile invocation.text fun text => do
