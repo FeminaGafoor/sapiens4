@@ -14,7 +14,7 @@ data BuiltinRelay = BuiltinRelay
  }
 
 data Endpoints = Endpoints
- { telemetryOrigin :: String
+ { telemetryBase :: String
  , releaseFeed :: String
  , releaseDownloads :: String
  , webView2Installer :: String

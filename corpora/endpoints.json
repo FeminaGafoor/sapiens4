@@ -1,5 +1,5 @@
 {
-  "telemetry": "https://telemetry.sapiens4.ai",
+  "telemetry": "https://dev.sapiens4.ai/telemetry",
   "releases": {
     "latest": "https://api.github.com/repos/sapiens4ai/sapiens4-alpha/releases/latest",
     "downloads": "https://github.com/sapiens4ai/sapiens4-alpha/releases/download"

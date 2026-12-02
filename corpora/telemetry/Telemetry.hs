@@ -75,7 +75,7 @@ openTelemetry clock runtime choice = do
  loaded <- try $ do
   path <- (</> "telemetry.json") <$> configDirectory
   value <- readSaved path
-  endpoint <- lookupEnv "SAPIENS_TELEMETRY_ORIGIN" >>= maybe (telemetryOrigin <$> readEndpoints) pure
+  endpoint <- lookupEnv "SAPIENS_TELEMETRY_ORIGIN" >>= maybe (telemetryBase <$> readEndpoints) pure
   pure (path,value,endpoint)
  let (file,initial,loadedStatus,endpoint) = case loaded of
       Left (e::IOException) -> (Nothing,Saved False Nothing,Disabled (T.pack (displayException e)),Nothing)
@@ -83,7 +83,7 @@ openTelemetry clock runtime choice = do
      Saved on _ = initial
  parsed <- try $ forM endpoint $ \url -> do
   request <- parseRequest url `catch` \(e::HttpException) -> ioError (userError (displayException e))
-  unless (secure request && B.null (queryString request) && HTTP.path request==originPath) (fail "Telemetry requires an HTTPS origin")
+  unless (secure request && B.null (queryString request)) (fail "Telemetry requires an HTTPS URL without a query")
   pure request
  let (request,status) = case parsed of
       Left (e::IOException) -> (Nothing,Disabled (T.pack (displayException e)))
@@ -172,9 +172,6 @@ setConsent telemetry False = mask $ \restore -> do
  case sent of
   Left (errorValue::SomeException) -> throwIO errorValue
   Right () -> pure (() <$ saved)
-
-originPath :: B.ByteString
-originPath = BC.pack "/"
 
 notifyConsentOff :: Telemetry -> IO ()
 notifyConsentOff telemetry = void $ Clock.within (pulse telemetry) consentNoticeTimeout $ do
@@ -270,7 +267,7 @@ post telemetry epoch body = case origin telemetry of
  Nothing -> pure Unavailable
  Just request -> do
   let outgoing = request
-       { HTTP.path=BC.pack eventsPath, method="POST", requestBody=RequestBodyLBS body
+       { HTTP.path=BC.dropWhileEnd (=='/') (HTTP.path request) <> BC.pack eventsPath, method="POST", requestBody=RequestBodyLBS body
        , requestHeaders=[("Content-Type","application/json")]
        , responseTimeout=responseTimeoutMicro requestTimeoutMicros, redirectCount=0
        , checkResponse = \_ _ -> pure () }
