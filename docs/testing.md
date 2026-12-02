@@ -6,7 +6,7 @@ Tests use temporary data and a local model fixture.
 
 Application test cases and assertions live in Lean, including browser crypto vectors and
 tamper rejection. JavaScript only bridges browser operations and returns observations.
-Desktop jobs initialize a temporary workspace before launch; they do not cover onboarding.
+Desktop jobs initialize a temporary workspace before launch and accept the terms on Windows; they do not cover the rest of onboarding.
 If a browser exits during fixture startup, set `SAPIENS_TEST_BROWSER` to a working
 Chrome/Chromium/Edge executable (Chrome was used for Windows qualification).
 

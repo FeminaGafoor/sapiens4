@@ -202,6 +202,16 @@ def Desktop.pressControl (desktop : Desktop) (control : Element) (label : Access
 def Desktop.clickButton (desktop : Desktop) (label : AccessibleText) : IO Unit := do
   desktop.pressControl (← desktop.button label) label
 
+def Desktop.activate (desktop : Desktop) (control : Element) (label : AccessibleText) (key : Key) : IO Unit :=
+  match DesktopPlatform.current, control.pressable with
+  | .linux, _ | _, false => do
+    desktop.perform (.focus control.path)
+    discard <| untilSome s!"focus on {textWord label}" do
+      let focused ← desktop.find .focused
+      return if focused.any (·.path == control.path) then some () else none
+    desktop.perform (.key key)
+  | _, true => desktop.pressControl control label
+
 def withDesktopConfig (use : FilePath → IO α) : IO α := do
   let config ← IO.FS.createTempDir
   try use config
@@ -259,15 +269,19 @@ def withWindow (executable : FilePath) (arguments : Array String)
 def withDesktop (directory : FilePath) (use : Desktop → IO Unit) : IO Unit := withDesktopConfig fun config => do
   let root ← repoRoot
   withHost directory fun _ => pure ()
-  let launch := fun executable arguments => do
-    withWindow executable arguments ((← fixtureEnvironment directory).push ("SAPIENS_CONFIG_DIR", some config.toString)) use
+  let launch := fun executable arguments session => do
+    withWindow executable arguments ((← fixtureEnvironment directory).push ("SAPIENS_CONFIG_DIR", some config.toString)) session
   if Platform.isOSX then
     let bundle ← IO.getEnv "SAPIENS_TEST_MACOS_APP"
     let executable := bundle.map (fun path => FilePath.mk path / "Contents/MacOS/Sapiens4")
-    withHost directory fun host => launch (executable.getD (binary root "sapiens-macos")) #["--fixture", host.url ++ "/workspace/"]
+    withHost directory fun host => launch (executable.getD (binary root "sapiens-macos")) #["--fixture", host.url ++ "/workspace/"] use
   else if Platform.isWindows then
-    launch (binary root "sapiens-windows") #["--data-dir", directory.toString, "--runtime-dir", root.toString]
+    launch (binary root "sapiens-windows") #["--data-dir", directory.toString, "--runtime-dir", root.toString] fun desktop => do
+      let terms := AccessibleText.mk "I agree to the Terms of Service and Privacy Policy."
+      desktop.activate (← desktop.control [.checkBox] terms) terms .space
+      desktop.clickButton (.mk "Continue")
+      use desktop
   else
-    launch (binary root "sapiens-linux") #["--data-dir", directory.toString]
+    launch (binary root "sapiens-linux") #["--data-dir", directory.toString] use
 
 end Spec
