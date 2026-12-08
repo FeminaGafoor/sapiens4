@@ -48,7 +48,7 @@ pullReplica fetchPath fetchFile directory = do
  adoptCorpora root corpora
  bracket (Migrations.openCorpora root) K.closeStore $ \store -> do
   caught <- catchUp fetchPath store source yokeStart yokeStart
-  rows <- map snd <$> A.values store "attachments/"
+  rows <- map snd <$> A.recordsAt 2 store "attachments/"
   FileCount missing <- bracket (openFilesStore root) closeFilesStore
    (\files -> fetchMissing files fetchFile (cardsIn rows))
   pure caught { caughtFilesMissing = toInteger missing }
