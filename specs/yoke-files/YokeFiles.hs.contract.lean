@@ -4,7 +4,7 @@ namespace YokeFilesContract
 
 /-
 <?why>attachments keep working on every yoked machine with no disk paths
-<?what>exact shapes of the card row the files store entry the fetch route the send check and the sapi prompt
+<?what>exact shapes of the card row the files store entry the fetch route the view route the send check and the sapi prompt
 <?how>uploads hash bytes into the files store and cards carry the fingerprint while the sapi reads a cache copy written at send time
 -/
 
@@ -70,6 +70,10 @@ inductive UploadReply where
 
 inductive FetchReply where
   | found (stored : StoredBytes)
+  | refused (status : StatusCode)
+
+inductive FileViewReply where
+  | file (mimeType : String) (stored : StoredBytes)
   | refused (status : StatusCode)
 
 inductive SendCheck where
@@ -154,6 +158,25 @@ def FetchRouteReply (askedFingerprint : Fingerprint) (filesStore : List StoredBy
   let answersFound : Prop := ¬ badFormat ∧ held → ∃ stored ∈ filesStore, stored.key = askedFingerprint ∧ reply = .found stored
   let answersMissing : Prop := ¬ badFormat ∧ ¬ held → reply = .refused 404
   answersBadRequest ∧ answersFound ∧ answersMissing
+
+/-<proposition>the view route is a get on the file of an agent or group attachment-/
+def ViewRoute (ownerKind : String) (owner : AgentId) (attachment : AttachmentId) (method : HttpMethod) (path : RoutePath) : Prop :=
+  let isGet : Prop := method = "GET"
+  let knownOwner : Prop := ownerKind = "agents" ∨ ownerKind = "groups"
+  let rightPath : Prop := path = "/api/" ++ ownerKind ++ "/" ++ owner ++ "/attachments/" ++ attachment ++ "/file"
+  isGet ∧ knownOwner ∧ rightPath
+
+/-<proposition>the view route answers the bytes from the files store 404 or 409-/
+def ViewRouteReply (owner : AgentId) (card : Option CardRow) (filesStore : List StoredBytes) (reply : FileViewReply) : Prop :=
+  let opens : CardRow → Prop := fun c => c.agent = owner ∧ (c.kind = .image ∨ c.kind = .document)
+  let answersUnknown : Prop := (∀ c, card = some c → ¬ opens c) → reply = .refused 404
+  let answersFile : Prop := ∀ c, card = some c → opens c → BytesStoredFor filesStore c → ∃ stored ∈ filesStore, c.fingerprint = some stored.key ∧ ∃ mime, reply = .file mime stored
+  let answersArriving : Prop := ∀ c, card = some c → opens c → ¬ BytesStoredFor filesStore c → reply = .refused 409
+  answersUnknown ∧ answersFile ∧ answersArriving
+
+/-<proposition>the view reply names one of the known file types-/
+def ViewMimeType (reply : FileViewReply) : Prop :=
+  ∀ mime stored, reply = .file mime stored → mime ∈ ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "text/plain", "text/csv", "application/octet-stream"]
 
 /-<proposition>sending a stored file card needs its bytes or answers 409 naming the machine it waits for-/
 def SendCheckReply (card : CardRow) (filesStore : List StoredBytes) (awaitedId : DeviceId) (check : SendCheck) : Prop :=

@@ -5,7 +5,7 @@ namespace YokeFiles
 /-
 <?why>a file attached on one machine opens on every yoked machine
 <?what>the main db holds a yoked card per file and a current only files store holds the bytes by fingerprint
-<?how>a machine missing bytes fetches them from a machine that holds them starting with the previous writer and keeps them only when the fingerprint matches
+<?how>a machine missing bytes fetches them from a machine that holds them starting with the previous writer and keeps them only when the fingerprint matches, and every machine opens a file from its own files store
 -/
 
 abbrev Fingerprint := String
@@ -37,6 +37,11 @@ structure StoredFile where
   fingerprint : Fingerprint
   byteCount : ByteCount
   bytesFingerprint : Fingerprint
+
+inductive ViewReply where
+  | shown (fingerprint : Fingerprint)
+  | stillArriving
+  | notViewable
 
 inductive CardStatus where
   | ready
@@ -126,5 +131,24 @@ def UnreferencedRemoved (machine : Machine) : Prop :=
 /-<proposition>cards with the same fingerprint share one stored copy-/
 def SameBytesStoredOnce (machine : Machine) : Prop :=
   (machine.storedFiles.map (·.fingerprint)).Nodup
+
+/-<proposition>only image and document cards open in the file viewer-/
+def Viewable (card : FileCard) : Prop :=
+  card.kind = .image ∨ card.kind = .document
+
+/-<proposition>a machine holding the bytes opens the file from its own files store without asking another machine-/
+def OpensWhereBytesHeld (machine : Machine) (card : FileCard) (reply : ViewReply) (answeredBy : DeviceId) : Prop :=
+  let canOpen : Prop := card ∈ machine.cards ∧ Viewable card ∧ ¬ BytesMissing machine card
+  let opensLocally : Prop := reply = .shown card.fingerprint ∧ answeredBy = machine.deviceId
+  canOpen → opensLocally
+
+/-<proposition>opening a file whose bytes have not arrived says it is still arriving-/
+def OpenWaitsForBytes (machine : Machine) (card : FileCard) (reply : ViewReply) : Prop :=
+  let arriving : Prop := card ∈ machine.cards ∧ Viewable card ∧ BytesMissing machine card
+  arriving → reply = .stillArriving
+
+/-<proposition>a voice card never opens in the file viewer-/
+def OnlyFilesOpen (card : FileCard) (reply : ViewReply) : Prop :=
+  ¬ Viewable card → reply = .notViewable
 
 end YokeFiles

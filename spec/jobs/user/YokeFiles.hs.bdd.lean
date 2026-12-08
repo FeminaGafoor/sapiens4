@@ -266,4 +266,46 @@ def sameFileStoredOnceWithoutDiskPaths : IO Unit := IO.FS.withTempDir fun direct
       requireThat "two uploads share one card id" ((← stringField first "id") != (← stringField second "id"))
       requireThat "the shared bytes cannot be fetched" (shared == 200)
 
+private def knownFileTypes : List String :=
+  ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "text/plain", "text/csv", "application/octet-stream"]
+
+private def nullDevice : String := if System.Platform.isWindows then "NUL" else "/dev/null"
+
+private def viewRoute (owner cardId : String) : String := attachmentsOf owner ++ "/" ++ cardId ++ "/file"
+
+private def fileTypeOf (host : Host) (path : String) : IO String := do
+  let output ← IO.Process.output {cmd := "curl", args := #["--disable", "--noproxy", "*", "--silent", "--show-error",
+    "--max-time", "12", "--header", "X-Sapiens-Local: 1", "--output", nullDevice, "--write-out", "%{content_type}", host.url ++ path]}
+  unless output.exitCode == 0 do throw <| IO.userError s!"GET {path}: {output.stderr}"
+  return ((output.stdout.splitOn ";").headD "").trimAscii.toString
+
+/-- Given two yoked machines, the writer and a follower, caught up, and a second agent on the writer
+When a document is uploaded on the writer and the follower's yoke status shows no files missing
+Then the follower's own copy, opened after the writer is gone, answers the file route with 200,
+the exact uploaded bytes and a known file type, and the same route for the other agent answers 404 without the bytes.
+The still arriving answer (409) needs a way to hold the file fetch, so it is covered at the code step.
+Checks: OpensWhereBytesHeld, Viewable, ViewRoute, ViewRouteReply, ViewMimeType -/
+def attachedOnHostOpensOnFollower : IO Unit := withRelay fun relay admin =>
+  IO.FS.withTempDir fun authorityDir => IO.FS.withTempDir fun deviceDir => do
+    let (owner, colleague, identity, card) ← withCryptoHost authorityDir fun authority => do
+      let owner ← authority.chief
+      let colleague ← authority.agent "Colleague"
+      let identity ← IO.ofExcept <| stringField (← authority.api "GET" "/api/corpora") "id"
+      withCryptoHost deviceDir fun device => do
+        let positionBefore ← yokeDevice authority device relay admin identity
+        let card ← upload authority owner "plan.txt" planBase64
+        awaitBytesHeld device identity positionBefore
+        return (owner, colleague, identity, card)
+    let cardId ← IO.ofExcept <| stringField card "id"
+    withHost (deviceDir / "yoke" / identity) fun follower => do
+      let opened ← request follower.url "GET" (viewRoute owner cardId)
+      let fileType ← fileTypeOf follower (viewRoute owner cardId)
+      let refused ← request follower.url "GET" (viewRoute colleague cardId)
+      IO.ofExcept do
+        requireThat s!"the follower answered {opened.status} for the owner's file" (opened.status == 200)
+        requireThat "the follower's copy differs from the upload" (opened.body == planText)
+        requireThat s!"{fileType} is not a known file type" (knownFileTypes.contains fileType)
+        requireThat s!"another agent's request answered {refused.status}" (refused.status == 404)
+        requireThat "another agent's request leaked the bytes" (!refused.body.contains planText)
+
 end Spec.YokeFiles
