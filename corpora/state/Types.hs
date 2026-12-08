@@ -34,6 +34,7 @@ import qualified V00_02_03Files as TypedFiles
 import qualified AppStorage as A
 import Environment (EnvironmentId, EnvironmentRecord(..))
 import Yoke (WriterClaim, environmentKey, mayWrite, writerElsewhere, writerKey)
+import YokeFiles (FilesStore)
 import qualified Network.HTTP.Types as H
 import qualified Clock
 import qualified Data.UUID as UUID
@@ -99,7 +100,8 @@ data Service = Service
   , serviceClock :: Clock.Clock
  , serviceRevision :: TVar Integer, updateSubscribers :: TVar Int, snapshotFiles :: IORef (Set FilePath)
  , serviceVoicePieces :: IORef (Map (Text,Text) Word64)
- , serviceTelemetry :: IORef (Maybe Telemetry.Telemetry), serviceCorporaId :: Text }
+ , serviceTelemetry :: IORef (Maybe Telemetry.Telemetry), serviceCorporaId :: Text
+ , serviceFiles :: FilesStore }
 
 emitTelemetry :: Service -> (Telemetry.CorporaId -> Telemetry.Event) -> IO ()
 emitTelemetry s event = do

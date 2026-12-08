@@ -114,6 +114,7 @@ common host
     Voice,
     Workspace,
     Yoke,
+    YokeFiles,
     YokeReplay,
     YokeWire,
     Wire
@@ -187,6 +188,7 @@ executable sapiens-macos
     Types,
     Config,
     Yoke,
+    YokeFiles,
     Application,
     Browser,
     Icon,
@@ -250,6 +252,7 @@ common windows-host
     Types,
     Config,
     Yoke,
+    YokeFiles,
     Browser,
     Host,
     Native,

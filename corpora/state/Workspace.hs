@@ -8,7 +8,6 @@ import Control.Monad
 import Data.Aeson hiding (pairs)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base64 as B64
-import qualified Data.ByteString.Lazy as BL
 import Data.Char
 import Data.List (find,isPrefixOf)
 import qualified Data.Map.Strict as Map
@@ -23,6 +22,8 @@ import System.FilePath
 import System.IO (IOMode(ReadMode), withBinaryFile)
 import Types
 import qualified Memo
+import qualified Config
+import qualified YokeFiles as F
 import qualified Store as DB
 
 httpURL :: Text -> Bool
@@ -230,11 +231,13 @@ createAttachment s a d = do
   require (takeFileName (T.unpack name) == T.unpack name && name `notElem` [".",".."] && not (T.any (\c -> c == '\\' || ord c < 32) name)) 400 "Invalid filename"
   require (case get d "data" of String t -> T.length t <= 14000000; _ -> False) 413 "Files must be 10 MB or smaller"
   bytes <- either (const (failure 400 "Invalid file data")) pure (B64.decode (TE.encodeUtf8 (at d "data")))
-  require (not (BS.null bytes) && BS.length bytes <= 10*1024*1024) 413 "Files must contain 1 byte to 10 MB"
+  limit <- either (const (failure 500 "Invalid file size limit")) pure (F.byteLimit Config.maxFileBytes)
+  verified <- either (const (failure 413 "Files must contain 1 byte to 10 MB")) pure (F.uploadBytes limit bytes)
   when (kind == "image") $ require (any (`BS.isPrefixOf` bytes) ["\x89PNG\r\n\x1a\n","\xff\xd8\xff","GIF87a","GIF89a"] || ("RIFF" `BS.isPrefixOf` bytes && BS.take 4 (BS.drop 8 bytes) == "WEBP")) 400 "Images must be PNG, JPEG, GIF, or WebP"
-  let p = serviceRoot s </> "uploads" </> T.unpack a </> T.unpack i </> T.unpack name
-  atomicBytes p (BL.fromStrict bytes)
-  pure $ merge base (obj [("name",str name),("value",str (T.pack p)),("size",num (BS.length bytes))])
+  storedName <- either (const (failure 400 "Invalid filename")) pure (F.fileName name)
+  let storedKind = if kind == "image" then F.Image else F.Document
+  void (F.putBytes (serviceFiles s) verified)
+  pure (F.cardValue (F.newCard (F.CardId i) (F.AgentKey a) storedKind storedName verified))
  else do
   value <- textField d "value" 4096
   require (not (T.any ((<32) . ord) value)) 400 "Invalid link or filepath"
@@ -264,12 +267,25 @@ resolveAttachments s a ids checkFiles = do
   require (get row "cancelled" /= Bool True) 409 ("This voice message was cancelled: " <> at row "name")
   require (get row "sent" /= Bool True) 409 ("This voice message was already sent: " <> at row "name")
   require (at row "transcript_status" == "done") 409 ("This voice message is not transcribed yet: " <> at row "name")
- when checkFiles $ forM_ result $ \row -> when (at row "kind" /= "link") $ doesFileExist (T.unpack (at row "value")) >>= \ok -> require ok 400 ("Attached file is no longer available: " <> at row "name")
+ when checkFiles $ forM_ result $ \row -> when (at row "kind" /= "link") $ case F.readCard row of
+  Right card -> F.sendCheck (serviceFiles s) card >>= \state -> case state of
+   F.Ready -> pure ()
+   F.StillArriving -> failure 409 (stillArriving row)
+  Left _ -> doesFileExist (T.unpack (at row "value")) >>= \ok -> require ok 400 ("Attached file is no longer available: " <> at row "name")
  pure result
 attachmentPrompt :: Service -> [Value] -> IO Text
 attachmentPrompt _ [] = pure ""
 attachmentPrompt s rows = do
  p <- prompt s "attachments"
- pure (p <> jsonText (arr [describe row | row <- rows]))
+ described <- mapM describe rows
+ pure (p <> jsonText (arr described))
  where
- describe row = if at row "kind" == "voice" then select ["kind","name","transcript"] row else select ["kind","name","value"] row
+ cache = F.CacheRoot (serviceRoot s </> Config.fileCacheFolder)
+ describe row
+  | at row "kind" == "voice" = pure (select ["kind","name","transcript"] row)
+  | Right card <- F.readCard row = F.writeCacheCopy (serviceFiles s) cache card >>=
+     either (const (failure 409 (stillArriving row))) (\copied -> pure (put "value" (str (T.pack copied)) (select ["kind","name"] row)))
+  | otherwise = pure (select ["kind","name","value"] row)
+
+stillArriving :: Value -> Text
+stillArriving row = "This file is still arriving from the writer: " <> at row "name"

@@ -19,11 +19,12 @@ instance FromJSON HistoryPage where
   (\o -> HistoryPage <$> o .: "environment" <*> o .:? "writer" <*> o .: "appends")
 
 data CatchUp = CatchUp
- { caughtSource :: EnvironmentId, caughtApplied :: Integer, caughtSkipped :: Integer, caughtAfter :: Integer }
+ { caughtSource :: EnvironmentId, caughtApplied :: Integer, caughtSkipped :: Integer, caughtAfter :: Integer
+ , caughtFilesMissing :: Integer }
 instance ToJSON CatchUp where
  toJSON c = object
   [ "source" .= caughtSource c, "applied" .= caughtApplied c
-  , "skipped" .= caughtSkipped c, "after" .= caughtAfter c ]
+  , "skipped" .= caughtSkipped c, "after" .= caughtAfter c, "files_missing" .= caughtFilesMissing c ]
 
 decodeWriter :: BL.ByteString -> Either String Writer
 decodeWriter = eitherDecode

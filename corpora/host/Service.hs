@@ -13,6 +13,8 @@ import Control.Concurrent.Async
 import Control.Exception
 import Control.Monad
 import Data.Aeson hiding (pairs)
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef
 import qualified Data.Map.Strict as M
@@ -43,6 +45,7 @@ import Yoke
  , needsRollback, outboxKey, planPage, planRollback, readAfter, replayStep, rolledAtKey, rolledTermKey, shareable
  , withoutEdits, writerKey )
 import Config (yokeHistoryLimit, yokeStart)
+import qualified YokeFiles as YF
 import Data.Aeson.Types (parseEither)
 import qualified Network.HTTP.Types as H
 import qualified Migrations
@@ -76,7 +79,8 @@ openService clock gate telemetry choice path = do
       pure (at identity "corpora_id")
  corporaId <- prepareIdentity `onException` unlockFile lock
  store <- Migrations.openCorpora root `onException` unlockFile lock
- let cleanup = A.closeStore store `finally` unlockFile lock
+ filesStore <- YF.openFilesStore root `onException` (A.closeStore store `finally` unlockFile lock)
+ let cleanup = (A.closeStore store `finally` YF.closeFilesStore filesStore) `finally` unlockFile lock
  let initialize = do
       guard <- newMVar ()
       stopping <- newIORef False
@@ -91,7 +95,7 @@ openService clock gate telemetry choice path = do
       files <- newIORef Set.empty
       voicePieces <- newIORef M.empty
       let s=Service gate root repo guard lock stopping worker runs lease endpoint pulse actors store clock
-             revision subscribers files voicePieces telemetry corporaId
+             revision subscribers files voicePieces telemetry corporaId filesStore
       ensureEnvironment s
       A.transaction store $ do
        rows <- DB.agents s
@@ -168,7 +172,7 @@ closeService s = do
   E.stopRuns s
   atomically (readTVar (serviceRuns s) >>= \runs -> unless (M.null runs) retry)
   lifecycle s CorporaStopped
-   `finally` (A.closeStore (serviceStore s) `finally` unlockFile (serviceFileLock s))
+   `finally` ((A.closeStore (serviceStore s) `finally` YF.closeFilesStore (serviceFiles s)) `finally` unlockFile (serviceFileLock s))
 snapshotUnlocked :: Service -> IO Value
 snapshotUnlocked s = do
  revision <- readTVarIO (serviceRevision s)
@@ -315,6 +319,13 @@ yokeFollow s d = do
  latest <- storedCursor s source
  pure (obj [("after",toJSON latest)])
 
+yokeFile :: Service -> Text -> IO Value
+yokeFile s wanted = YF.serveFile (serviceFiles s) wanted >>= \reply -> case reply of
+ YF.RouteFound found -> let bytes = YF.bytesOf found in
+  pure (obj [("fingerprint",str wanted),("size",num (B.length bytes)),("data",str (TE.decodeUtf8 (B64.encode bytes)))])
+ YF.RouteBadRequest -> failure (H.statusCode H.badRequest400) "Expected a fingerprint of 64 lowercase hex characters"
+ YF.RouteMissing -> failure (H.statusCode H.notFound404) "This machine does not hold that file"
+
 queuedEdits :: Service -> IO Outbox
 queuedEdits s = loadValue s outboxKey M.empty
 
@@ -379,6 +390,7 @@ dispatch transport s (Route method target) body = locked s $ do
   ("PUT",["api","corpora","lifecycle"]) -> json 200 (Mgt.lifecycle s d)
   ("GET",["api","yoke","history"]) -> json (H.statusCode H.ok200) (yokeHistory s query)
   ("GET",["api","yoke","follow"]) -> json (H.statusCode H.ok200) (yokeFollowStatus s query)
+  ("GET",["api","yoke","file",wanted]) -> json (H.statusCode H.ok200) (yokeFile s wanted)
   ("POST",["api","yoke","claim"]) -> json (H.statusCode H.ok200) (yokeClaim s)
   ("GET",["api","yoke","outbox"]) -> json (H.statusCode H.ok200) (toJSON <$> queuedEdits s)
   ("POST",["api","yoke","outbox","ack"]) -> json (H.statusCode H.ok200) (acknowledgeEdits s d)

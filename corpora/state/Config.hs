@@ -1,5 +1,6 @@
 module Config
  ( boxKeyBytes, contactMessageSeconds, contactNameLimit, contactRetryTicks, contactTextLimit, contactWelcomeLimit
+ , fileCacheFolder, filesMapCeilingBytes, filesMapInitialBytes, filesStoreFolder, maxFileBytes
  , identityFileVersion, yokeFirstTerm, yokeHistoryLimit, yokeReplicaFolder, yokeReplicaTicks, yokeStandbySeconds, yokeStart
  , yokeTakeoverRounds ) where
 
@@ -44,3 +45,18 @@ contactTextLimit = 4000
 
 contactRetryTicks :: Num a => a
 contactRetryTicks = 10
+
+maxFileBytes :: Int
+maxFileBytes = 10 * 1024 * 1024
+
+filesStoreFolder :: FilePath
+filesStoreFolder = "files.lmdb"
+
+fileCacheFolder :: FilePath
+fileCacheFolder = "file-cache"
+
+filesMapInitialBytes :: Integer
+filesMapInitialBytes = 16 * 1024 * 1024
+
+filesMapCeilingBytes :: Integer
+filesMapCeilingBytes = 64 * 1024 * 1024 * 1024

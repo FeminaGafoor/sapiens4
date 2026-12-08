@@ -1,15 +1,17 @@
-module YokeReplay (Fetch, Route(..), catchUpMain, pullReplica) where
+module YokeReplay (Fetch, Route(..), catchUpMain, fileReply, fileRoute, pullReplica) where
 
 import qualified Append4.KV as K
 import qualified AppStorage as A
-import Control.Exception (bracket)
+import Control.Exception (bracket, try)
 import Control.Monad (join, unless)
-import Data.Aeson (FromJSON, parseJSON)
+import Data.Aeson (FromJSON, Value, eitherDecode, parseJSON, withObject, (.:))
 import Data.Aeson.Types (parseEither)
+import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Lazy.Char8 as BL
 import Data.List (genericLength)
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Migrations
 import Network.HTTP.Client
 import qualified Network.HTTP.Types as H
@@ -23,6 +25,9 @@ import Population (environmentKey)
 import Types (at, failure, num, obj, readJSON, str, writeJSON)
 import Yoke (Refusal(..), ReplayStep(..), cursorKey, echoOf, followable, planPage, replayStep, writerKey)
 import YokeWire (CatchUp(..), HistoryPage(..), Writer(..), decodePage, decodeWriter, encodeCatchUp)
+import YokeFiles
+ ( FetchFile, FetchReply(..), FileCount(..), Fingerprint, cardsIn, closeFilesStore, fetchMissing, fingerprintText
+ , openFilesStore, receivedBytes )
 
 newtype Route = Route Text
 
@@ -31,18 +36,22 @@ type Fetch = Route -> IO BL.ByteString
 catchUpMain :: Text -> FilePath -> IO ExitCode
 catchUpMain from directory = do
  manager <- newManager defaultManagerSettings
- result <- pullReplica (httpFetch manager from) directory
+ result <- pullReplica (httpFetch manager from) (httpFetchFile manager from) directory
  BL.putStrLn (encodeCatchUp result)
  pure ExitSuccess
 
-pullReplica :: Fetch -> FilePath -> IO CatchUp
-pullReplica fetchPath directory = do
+pullReplica :: Fetch -> FetchFile -> FilePath -> IO CatchUp
+pullReplica fetchPath fetchFile directory = do
  root <- makeAbsolute directory
  Writer corpora named <- fetched fetchPath decodeWriter (Route "/api/corpora")
  source <- maybe (failure (H.statusCode H.conflict409) writerNotReady) pure named
  adoptCorpora root corpora
- bracket (Migrations.openCorpora root) K.closeStore
-  (\store -> catchUp fetchPath store source yokeStart yokeStart)
+ bracket (Migrations.openCorpora root) K.closeStore $ \store -> do
+  caught <- catchUp fetchPath store source yokeStart yokeStart
+  rows <- map snd <$> A.values store "attachments/"
+  FileCount missing <- bracket (openFilesStore root) closeFilesStore
+   (\files -> fetchMissing files fetchFile (cardsIn rows))
+  pure caught { caughtFilesMissing = toInteger missing }
 
 writerNotReady :: Text
 writerNotReady = "The writer has no environment yet. Open its Sapiens4 window once."
@@ -60,6 +69,29 @@ adoptCorpora root corpora = do
   saved <- readJSON identityPath (obj [])
   unless (at saved "corpora_id" == corpora) (failure (H.statusCode H.conflict409) "This data folder belongs to another corpora")
  else writeJSON identityPath (obj [("version",num identityFileVersion),("corpora_id",str corpora)])
+
+fileRoute :: Fingerprint -> Route
+fileRoute wanted = Route ("/api/yoke/file/" <> fingerprintText wanted)
+
+fileReply :: Int -> BL.ByteString -> FetchReply
+fileReply code body
+ | code == H.statusCode H.ok200 = either (FetchFailed . T.pack) (Fetched . receivedBytes) decoded
+ | code == H.statusCode H.notFound404 = NotHeldThere
+ | otherwise = FetchFailed ("The writer answered " <> T.pack (show code))
+ where
+ decoded = do
+  value <- eitherDecode body :: Either String Value
+  encoded <- parseEither (withObject "File" (.: "data")) value :: Either String Text
+  B64.decode (TE.encodeUtf8 encoded)
+
+httpFetchFile :: Manager -> Text -> FetchFile
+httpFetchFile manager from wanted = do
+ let Route route = fileRoute wanted
+ request <- parseRequest (T.unpack (from <> route))
+ answer <- try (httpLbs request { requestHeaders = [localHeader] } manager)
+ pure $ case answer of
+  Left (problem :: HttpException) -> FetchFailed (T.pack (show problem))
+  Right response -> fileReply (H.statusCode (responseStatus response)) (responseBody response)
 
 httpFetch :: Manager -> Text -> Fetch
 httpFetch manager from (Route route) = do
@@ -83,7 +115,7 @@ catchUp fetchPath store source applied skipped = do
  unless (pageEnvironment page == source) (failure (H.statusCode H.conflict409) "The writer changed while catching up")
  followed <- storedValue store writerKey
  either (failure (H.statusCode H.conflict409) . refusal) pure (followable source (pageWriter page) followed)
- if null (pageAppends page) then pure (CatchUp source applied skipped after) else do
+ if null (pageAppends page) then pure (CatchUp source applied skipped after 0) else do
   place <- storedValue store environmentKey
   let self = environmentId <$> place
       echoes = genericLength (filter (echoOf self) (pageAppends page))

@@ -18,7 +18,8 @@ import Environment (EnvironmentId(..), EnvironmentRecord(..))
 import Population (environmentKey)
 import Yoke
  ( Forwarded(..), Outbox, WriterClaim, forwardedKey, outranked, pendingEdits, stillPending, writerElsewhere, writerKey )
-import YokeReplay (Route(..), pullReplica)
+import YokeReplay (Route(..), fileReply, fileRoute, pullReplica)
+import YokeFiles (FetchReply(..))
 import YokeWire (CatchUp)
 import Control.Concurrent
 import Control.Concurrent.Async (Async, async, cancel, poll)
@@ -206,7 +207,13 @@ pullRemote registry identity = do
       (code,body,_) <- clientRequest client "GET" route Nothing
       require (code == H.statusCode H.ok200) code "The writer refused the replica request"
       pure body
- pullReplica fetchPath folder
+     fetchFile wanted = do
+      let Route route = fileRoute wanted
+      outcome <- try (clientRequest client "GET" route Nothing)
+      case outcome of
+       Right (code,body,_) -> pure (fileReply code body)
+       Left (problem :: SomeException) -> rethrowAsync problem >> pure (FetchFailed (exceptionMessage problem))
+ pullReplica fetchPath fetchFile folder
 
 requestTakeover :: Registry -> Text -> IO Value
 requestTakeover registry identity = registryLock registry $ do
