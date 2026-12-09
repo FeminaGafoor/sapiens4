@@ -436,6 +436,7 @@ dispatch transport s (Route method target) body = locked s $ do
   ("POST",["api",kind,a,"voice"]) | kind `elem` ["agents","groups"] -> owner kind a >> json 200 (receivePiece s a d)
   ("POST",["api",kind,a,"voice",recording,"cancel"]) | kind `elem` ["agents","groups"] -> owner kind a >> json 200 (cancelRecording s a recording)
   ("POST",["api",kind,a,"attachments",i,"transcribe"]) | kind `elem` ["agents","groups"] -> owner kind a >> json 200 (retryTranscription s a i)
+  ("GET",["api",kind,a,"attachments",i,"file"]) | kind `elem` ["agents","groups"] -> owner kind a >> attachmentFile s a i
   ("POST",["api",kind,a,"browser"]) | kind `elem` ["agents","groups"] -> owner kind a >> json 200 (workspaceObserved s a d)
   ("POST",["api","groups",gid,"control"]) -> do
    void (G.getGroup s gid True)

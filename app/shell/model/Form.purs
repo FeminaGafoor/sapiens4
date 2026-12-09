@@ -302,6 +302,7 @@ data Context
   | RelayRecord {id :: String, name :: String, connection :: Json}
   | ChangeRecord {change :: Json, saving :: Boolean, from :: String, to :: String}
   | NoticeRecord String
+  | AttachmentRecord {id :: String, name :: String, image :: Boolean}
 
 derive instance eqContext :: Eq Context
 
@@ -318,6 +319,7 @@ contextName = case _ of
   EntityRecord value -> value.name
   CorporaRecord value _ -> value.name
   RelayRecord value -> value.name
+  AttachmentRecord value -> value.name
   _ -> ""
 
 contextCorpora :: Context -> X.Corpora

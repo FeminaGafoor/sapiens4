@@ -10,6 +10,7 @@ module YokeFiles
  , byteLimit, bytesOf, cachePath, cardValue, cardsIn, fileName, fingerprintOf, fingerprintText, newCard, parseFingerprint, readCard
  , receivedBytes, uploadBytes, verifyFetched
  , closeFilesStore, fetchMissing, getBytes, holdsBytes, openFilesStore, putBytes, sendCheck, serveFile, writeCacheCopy
+ , MimeType(..), ViewReply(..), cardFor, mimeOf, mimeText, viewFile
  ) where
 
 import qualified Append4.LMDB as DB
@@ -26,12 +27,13 @@ import qualified Data.ByteString as B
 import Data.IORef (IORef, newIORef)
 import Data.Char (ord)
 import Data.Either (rights)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Numeric (showHex)
 import System.Directory (createDirectoryIfMissing, renameFile)
-import System.FilePath (takeDirectory, takeFileName, (</>))
+import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
 
 -- pure code.
 
@@ -175,6 +177,47 @@ cachePath (CacheRoot root) card = root </> T.unpack (fingerprintText (cardFinger
  where
  FileName name = cardName card
 
+{-<added>viewer.-}
+{-<constraint>only these eight types are ever named. contract ViewMimeType.-}
+data MimeType = Png | Jpeg | Gif | Webp | Pdf | PlainText | Csv | OctetStream
+
+{-<added>viewer.-}
+{-<contract>{file, bytes} -> 200, {still arriving} -> 409, {unknown, other owner, not viewable} -> 404. contract ViewRouteReply.-}
+data ViewReply = ViewFile MimeType (FileBytes 'Verified) | ViewArriving | ViewMissing
+
+{-<added>viewer.-}
+{-<contract>{Png} -> "image/png", {OctetStream} -> "application/octet-stream"-}
+mimeText :: MimeType -> Text
+mimeText Png = "image/png"
+mimeText Jpeg = "image/jpeg"
+mimeText Gif = "image/gif"
+mimeText Webp = "image/webp"
+mimeText Pdf = "application/pdf"
+mimeText PlainText = "text/plain"
+mimeText Csv = "text/csv"
+mimeText OctetStream = "application/octet-stream"
+
+{-<added>viewer.-}
+{-<signature>image magic bytes first, then a pdf, txt or csv name, else octet-stream.-}
+mimeOf :: Card -> FileBytes 'Verified -> MimeType
+mimeOf card (FileBytes bytes)
+ | "\x89PNG\r\n\x1a\n" `B.isPrefixOf` bytes = Png
+ | "\xff\xd8\xff" `B.isPrefixOf` bytes = Jpeg
+ | "GIF87a" `B.isPrefixOf` bytes || "GIF89a" `B.isPrefixOf` bytes = Gif
+ | "RIFF" `B.isPrefixOf` bytes && B.take 4 (B.drop 8 bytes) == "WEBP" = Webp
+ | otherwise = fromMaybe OctetStream (lookup extension [(".pdf",Pdf),(".txt",PlainText),(".csv",Csv)])
+ where
+ FileName name = cardName card
+ extension = T.toLower (T.pack (takeExtension (T.unpack name)))
+
+{-<added>viewer.-}
+{-<signature>a stored image or document card of this owner, else nothing.-}
+{-<constraint>spec Viewable, OnlyFilesOpen; owner part of contract ViewRouteReply.-}
+cardFor :: AgentKey -> Value -> Maybe Card
+cardFor (AgentKey owner) row = either (const Nothing) ownedBy (readCard row)
+ where
+ ownedBy card = let AgentKey agent = cardAgent card in if agent == owner then Just card else Nothing
+
 -- io.
 
 {-<signature>latest-only lmdb files store in <root>/Config.filesStoreFolder, keyed by fingerprint. spec BytesLatestOnly.-}
@@ -260,3 +303,14 @@ writeCacheCopy store root card = do
    B.writeFile partial bytes
    renameFile partial target
    pure (Right target)
+
+{-<added>viewer.-}
+{-<signature>answer GET /api/{agents|groups}/<owner>/attachments/<id>/file from this machine's files store.-}
+{-<constraint>never asks another machine. spec OpensWhereBytesHeld, OpenWaitsForBytes; contract ViewRoute, ViewRouteReply.-}
+viewFile :: FilesStore -> AgentKey -> Maybe Value -> IO ViewReply
+viewFile store owner row = maybe (pure ViewMissing) open (row >>= cardFor owner)
+ where
+ open card = do
+  found <- getBytes store (cardFingerprint card)
+  pure (maybe ViewArriving (\held -> ViewFile (mimeOf card held) held) (found >>= sized card))
+ sized card held = let ByteCount expected = cardSize card in if B.length (bytesOf held) == expected then Just held else Nothing

@@ -63,6 +63,7 @@ data DialogKind
   | Notice
   | InviteContact
   | JoinContact
+  | Viewer
 
 derive instance eqDialogKind :: Eq DialogKind
 

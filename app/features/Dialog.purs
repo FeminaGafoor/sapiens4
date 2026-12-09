@@ -87,6 +87,7 @@ make kind record m = {kind,title,record,fields,content,status:M.Editing,identity
     M.Notice -> "Connection notice"
     M.InviteContact -> "Invite a contact"
     M.JoinContact -> "Join a contact"
+    M.Viewer -> name
   fields = case kind of
     M.AgentSettings -> base {manager=(orchestration m $ F.contextId record).manager}
     M.GroupTask -> case record of
@@ -245,6 +246,14 @@ body m d = case d.kind of
     [textarea "Invitation link" F.Invitation 2 [V.bool "required" true,V.bool "spellcheck" false,V.attr "autocomplete" "off"]
     ,input "Your name" F.Name [V.bool "required" true,V.attr "maxlength" "80",V.attr "autocomplete" "off"]
     ,textarea "Welcome note (optional)" F.Message 2 [V.attr "maxlength" "500"]],relays]
+  M.Viewer | M.remote m -> V.p "" "Open this file in the app on the host."
+  M.Viewer -> case d.record of
+    F.AttachmentRecord file -> let url = "/api/host/corpora/" <> B.encodeURI (M.activeRecord m).id <> M.ownerPath m <> "/attachments/" <> B.encodeURI file.id <> "/file" in V.div "file-viewer"
+      [V.when file.image $ V.node "img" [V.attr "src" url,V.attr "alt" file.name,V.style "display:block;max-width:100%;max-height:70vh;margin:auto"] []
+      ,V.div "pairing-actions"
+        [V.textNode "a" [V.cls "button",V.attr "href" url,V.attr "target" "_blank",V.attr "rel" "noopener"] "Open"
+        ,V.textNode "a" [V.cls "button",V.attr "href" url,V.attr "download" file.name] "Download"]]
+    _ -> V.empty
   where
   field key = F.fieldValue key d.fields
   relays = V.div "pairing-actions" [V.button "" "Relay servers" $ OpenDialog M.RelayList F.NoRecord]

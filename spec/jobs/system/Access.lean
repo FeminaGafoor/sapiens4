@@ -47,9 +47,10 @@ def keepFilePreviewsAndAttachmentsWithTheirOwner : IO Unit := IO.FS.withTempDir 
       stringField tab "id"
     let upload ← host.api "POST" ("/api/agents/" ++ owner ++ "/attachments")
       (json% {kind: "document", name: "finance.txt", data: "UHJpdmF0ZSBmaW5hbmNlIHJldmlldyA0MTc="}) 201
-    let stored ← IO.ofExcept <| stringField upload "value"
-    IO.ofExcept <| requireThat "uploaded document changed" ((← IO.FS.readFile stored) == marker)
-    return (owner, colleague, tabId, ← IO.ofExcept <| stringField upload "id")
+    let uploadedId ← IO.ofExcept <| stringField upload "id"
+    let fetched ← request host.url "GET" ("/api/agents/" ++ owner ++ "/attachments/" ++ uploadedId ++ "/file")
+    IO.ofExcept <| requireThat "uploaded document changed" (fetched.status == 200 && fetched.body == marker)
+    return (owner, colleague, tabId, uploadedId)
   withHost directory fun host => do
     let preview := fun agent => "/api/agents/" ++ agent ++ "/browser/" ++ tabId ++ "/content"
     let owned ← host.api "GET" (preview owner)

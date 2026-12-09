@@ -8,6 +8,7 @@ import Control.Monad
 import Data.Aeson hiding (pairs)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base64 as B64
+import qualified Data.ByteString.Lazy as BL
 import Data.Char
 import Data.List (find,isPrefixOf)
 import qualified Data.Map.Strict as Map
@@ -251,6 +252,15 @@ createAttachment s a d = do
  pure row
 attachmentIndex :: Service -> Text -> IO (Map.Map Text Value)
 attachmentIndex s owner = Map.fromList . map (\row -> (at row "id",row)) <$> DB.attachments s owner
+
+attachmentFile :: Service -> Text -> Text -> IO (Int,BL.ByteString,Text)
+attachmentFile s a i = do
+ rows <- attachmentIndex s a
+ reply <- F.viewFile (serviceFiles s) (F.AgentKey a) (Map.lookup i rows)
+ case reply of
+  F.ViewFile mime held -> pure (200,BL.fromStrict (F.bytesOf held),F.mimeText mime)
+  F.ViewArriving -> failure 409 "This file is still arriving from the writer"
+  F.ViewMissing -> failure 404 "This file is not available"
 
 resolveAttachments :: Service -> Text -> Value -> Bool -> IO [Value]
 resolveAttachments s a ids checkFiles = do

@@ -12,6 +12,7 @@ import Sapiens.Action (Action(..))
 import Sapiens.Data as D
 import Sapiens.Browser as Browser
 import Sapiens.Domain as X
+import Sapiens.Form as F
 import Sapiens.Html as V
 import Sapiens.Model as M
 
@@ -102,7 +103,8 @@ attachment item = case item.kind of
       X.TranscriptPending -> V.empty
       X.Transcribed words -> V.textNode "span" [V.cls "voice-transcript"] (D.fallback "(No speech detected)" words)
       X.TranscriptFailed _ -> V.textNode "span" [V.cls "voice-transcript"] "Couldn't transcribe this voice message. Retry it, or remove it."]
-  _ -> V.span [V.cls "attachment-item",V.attr "title" (item.value)] (caption)
+  _ | A.elem item.kind [X.ImageAttachment,X.DocumentAttachment] -> V.control [V.cls "attachment-item",V.attr "title" item.name] caption (OpenDialog M.Viewer $ F.AttachmentRecord {id:item.id,name:item.name,image:item.kind == X.ImageAttachment})
+  _ -> V.span [V.cls "attachment-item",V.attr "title" item.name] caption
   where
   kind = X.attachmentKindName item.kind
   caption = S.toUpper (S.take 1 kind) <> S.drop 1 kind <> " · " <> item.name
